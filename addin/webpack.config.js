@@ -6,7 +6,11 @@ const HtmlWebpackPlugin = require("html-webpack-plugin");
 const webpack = require("webpack");
 
 const urlDev = "https://localhost:3000/";
-const urlProd = "https://www.contoso.com/"; // CHANGE THIS TO YOUR PRODUCTION DEPLOYMENT LOCATION
+// Where the built add-in (dist/) is hosted in production. Must end with "/".
+// Set at build time: ADDIN_PUBLIC_URL=https://addin.example.com/ npm run build
+const urlProd = (process.env.ADDIN_PUBLIC_URL || "https://addin.example.com/").replace(/\/?$/, "/");
+// Default backend (Cloudflare Worker) baked into the add-in; users can override it in Settings.
+const trackerApiUrl = process.env.TRACKER_API_URL || "http://localhost:8787";
 
 async function getHttpsOptions() {
   const httpsOptions = await devCerts.getHttpsServerOptions();
@@ -24,7 +28,9 @@ module.exports = async (env, options) => {
         import: ["./src/taskpane/index.tsx", "./src/taskpane/taskpane.html"],
         dependOn: "react",
       },
-      commands: "./src/commands/commands.ts",
+      // Standalone bundle (no shared chunks): classic Outlook on Windows loads this
+      // file directly in its JavaScript-only runtime for OnMessageSend.
+      launchevent: "./src/launchevent/launchevent.ts",
     },
     output: {
       clean: true,
@@ -88,7 +94,10 @@ module.exports = async (env, options) => {
       new HtmlWebpackPlugin({
         filename: "commands.html",
         template: "./src/commands/commands.html",
-        chunks: ["polyfill", "commands"],
+        chunks: ["polyfill", "launchevent"],
+      }),
+      new webpack.DefinePlugin({
+        __TRACKER_API_URL__: JSON.stringify(trackerApiUrl),
       }),
       new webpack.ProvidePlugin({
         Promise: ["es6-promise", "Promise"],

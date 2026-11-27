@@ -1,0 +1,76 @@
+import * as React from "react";
+import {
+  Button,
+  Field,
+  Input,
+  MessageBar,
+  MessageBarBody,
+  Switch,
+  Textarea,
+  makeStyles,
+} from "@fluentui/react-components";
+import { saveSettings, type TrackerSettings } from "../../shared/config";
+
+const useStyles = makeStyles({ col: { display: "flex", flexDirection: "column", gap: "12px" } });
+
+const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerSettings) => void }> = ({
+  settings,
+  onSaved,
+}) => {
+  const styles = useStyles();
+  const [s, setS] = React.useState<TrackerSettings>(settings);
+  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const set = <K extends keyof TrackerSettings>(k: K, v: TrackerSettings[K]) => setS((p) => ({ ...p, [k]: v }));
+
+  const save = async () => {
+    try {
+      const clean = { ...s, apiUrl: s.apiUrl.trim().replace(/\/+$/, ""), apiKey: s.apiKey.trim() };
+      if (!/^https?:\/\//.test(clean.apiUrl)) throw new Error("Backend URL must start with https://");
+      await saveSettings(clean);
+      onSaved(clean);
+      setMsg({ ok: true, text: "Saved. Settings sync to your other Outlook clients." });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  return (
+    <div className={styles.col}>
+      <Field label="Backend URL" hint="Your Cloudflare Worker, e.g. https://outlook-tracker.<you>.workers.dev">
+        <Input value={s.apiUrl} onChange={(_, d) => set("apiUrl", d.value)} />
+      </Field>
+      <Field label="API key">
+        <Input type="password" value={s.apiKey} onChange={(_, d) => set("apiKey", d.value)} />
+      </Field>
+      <Switch
+        checked={s.trackByDefault}
+        onChange={(_, d) => set("trackByDefault", d.checked)}
+        label="Track new emails by default"
+      />
+      <Switch checked={s.trackLinks} onChange={(_, d) => set("trackLinks", d.checked)} label="Rewrite links into tracked links" />
+      <Switch
+        checked={s.trackOnMobile}
+        onChange={(_, d) => set("trackOnMobile", d.checked)}
+        label="Track emails written in Outlook mobile (via signature)"
+      />
+      {s.trackOnMobile && (
+        <Field
+          label="Mobile signature (HTML)"
+          hint="Outlook mobile replaces your signature with the tracker's, so put your own mobile signature here."
+        >
+          <Textarea value={s.mobileSignatureHtml} onChange={(_, d) => set("mobileSignatureHtml", d.value)} rows={3} />
+        </Field>
+      )}
+      <Button appearance="primary" onClick={save}>
+        Save
+      </Button>
+      {msg && (
+        <MessageBar intent={msg.ok ? "success" : "error"}>
+          <MessageBarBody>{msg.text}</MessageBarBody>
+        </MessageBar>
+      )}
+    </div>
+  );
+};
+
+export default SettingsPanel;

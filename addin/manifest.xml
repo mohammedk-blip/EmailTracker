@@ -1,30 +1,36 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Email Tracker - Outlook add-in manifest (add-in only / XML manifest).
+
+  The XML manifest is used on purpose: per Microsoft's docs, add-ins that use the
+  unified (JSON) manifest aren't supported in Outlook on Mac or on mobile.
+
+  All https://localhost:3000/ URLs are rewritten to ADDIN_PUBLIC_URL by
+  `npm run build` (see webpack.config.js). Sideload dist/manifest.xml for production.
+-->
 <OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
   xmlns:mailappor="http://schemas.microsoft.com/office/mailappversionoverrides/1.0" xsi:type="MailApp">
-  <Id>05c2e1c9-3e1d-406e-9a91-e9ac64854143</Id>
+  <Id>ece31fac-c8a9-4383-a74d-684f00a4d55a</Id>
   <Version>1.0.0.0</Version>
-  <ProviderName>Contoso</ProviderName>
+  <ProviderName>Email Tracker</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
-  <DisplayName DefaultValue="Contoso Task Pane Add-in"/>
-  <Description DefaultValue="A template to get started."/>
+  <DisplayName DefaultValue="Email Tracker"/>
+  <Description DefaultValue="See when the emails you send are opened and their links clicked, with automated opens (Apple Mail Privacy Protection, image proxies, security scanners) separated from real ones."/>
   <IconUrl DefaultValue="https://localhost:3000/assets/icon-64.png"/>
   <HighResolutionIconUrl DefaultValue="https://localhost:3000/assets/icon-128.png"/>
-  <SupportUrl DefaultValue="https://www.contoso.com/help"/>
-  <AppDomains>
-    <AppDomain>https://www.contoso.com</AppDomain>
-  </AppDomains>
+  <SupportUrl DefaultValue="https://localhost:3000/taskpane.html"/>
   <Hosts>
     <Host Name="Mailbox" />
   </Hosts>
-  <!-- The <Requirements> element overridden by any <Requirements> element inside a <VersionOverrides> element. -->
+  <!-- Overridden by the <Requirements> inside <VersionOverrides>. -->
   <Requirements>
     <Sets>
       <Set Name="Mailbox" MinVersion="1.1" />
     </Sets>
   </Requirements>
-  <!-- The <FormSettins> element is required for validation, but is ignored when there is a <VersionOverrides> element. -->
+  <!-- Required for validation; ignored because <VersionOverrides> is present. -->
   <FormSettings>
     <Form xsi:type="ItemRead">
       <DesktopSettings>
@@ -33,31 +39,50 @@
       </DesktopSettings>
     </Form>
   </FormSettings>
+  <!-- ReadWriteItem: needed to edit the body, set the signature and use sessionData. -->
   <Permissions>ReadWriteItem</Permissions>
-  <!-- The <Rule> element is required for validation, but is ignored when there is a <VersionOverrides> element. -->
   <Rule xsi:type="RuleCollection" Mode="Or">
     <Rule xsi:type="ItemIs" ItemType="Message" FormType="Read" />
+    <Rule xsi:type="ItemIs" ItemType="Message" FormType="Edit" />
   </Rule>
+  <DisableEntityHighlighting>false</DisableEntityHighlighting>
+
   <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides" xsi:type="VersionOverridesV1_0">
     <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides/1.1" xsi:type="VersionOverridesV1_1">
+      <!--
+        1.5 is the highest requirement set Outlook mobile reports. Setting it higher
+        would hide the add-in on mobile. Features from later sets (OnMessageSend = 1.12,
+        sessionData = 1.11) are checked at runtime with isSetSupported().
+      -->
       <Requirements>
-        <bt:Sets DefaultMinVersion="1.3">
+        <bt:Sets DefaultMinVersion="1.5">
           <bt:Set Name="Mailbox" />
         </bt:Sets>
       </Requirements>
       <Hosts>
         <Host xsi:type="MailHost">
+          <Runtimes>
+            <!-- HTML runtime for web, new Outlook on Windows, Mac and mobile. -->
+            <Runtime resid="WebViewRuntime.Url">
+              <!-- Classic Outlook on Windows loads this JavaScript file directly. -->
+              <Override type="javascript" resid="JSRuntime.Url"/>
+            </Runtime>
+          </Runtimes>
+
+          <!-- Outlook on the web, new Outlook on Windows, classic Outlook on Windows, Outlook on Mac. -->
           <DesktopFormFactor>
             <FunctionFile resid="Commands.Url" />
-            <ExtensionPoint xsi:type="MessageComposeCommandSurface">
+
+            <!-- Read mode: open the list of tracked emails. -->
+            <ExtensionPoint xsi:type="MessageReadCommandSurface">
               <OfficeTab id="TabDefault">
-                <Group id="msgComposeGroup">
+                <Group id="trackerReadGroup">
                   <Label resid="GroupLabel" />
-                  <Control xsi:type="Button" id="msgComposeOpenPaneButton">
-                    <Label resid="TaskpaneButton.Label" />
+                  <Control xsi:type="Button" id="trackerReadPaneButton">
+                    <Label resid="ListButton.Label" />
                     <Supertip>
-                      <Title resid="TaskpaneButton.Label" />
-                      <Description resid="TaskpaneButton.Tooltip" />
+                      <Title resid="ListButton.Label" />
+                      <Description resid="ListButton.Tooltip" />
                     </Supertip>
                     <Icon>
                       <bt:Image size="16" resid="Icon.16x16" />
@@ -68,45 +93,119 @@
                       <SourceLocation resid="Taskpane.Url" />
                     </Action>
                   </Control>
-                  <Control xsi:type="Button" id="ActionButton">
-                    <Label resid="ActionButton.Label"/>
+                </Group>
+              </OfficeTab>
+            </ExtensionPoint>
+
+            <!-- Compose mode: per-email toggle pane + manual "Track this email" button. -->
+            <ExtensionPoint xsi:type="MessageComposeCommandSurface">
+              <OfficeTab id="TabDefault">
+                <Group id="trackerComposeGroup">
+                  <Label resid="GroupLabel" />
+                  <Control xsi:type="Button" id="trackerComposePaneButton">
+                    <Label resid="PaneButton.Label" />
                     <Supertip>
-                      <Title resid="ActionButton.Label"/>
-                      <Description resid="ActionButton.Tooltip"/>
+                      <Title resid="PaneButton.Label" />
+                      <Description resid="PaneButton.Tooltip" />
                     </Supertip>
                     <Icon>
-                      <bt:Image size="16" resid="Icon.16x16"/>
-                      <bt:Image size="32" resid="Icon.32x32"/>
-                      <bt:Image size="80" resid="Icon.80x80"/>
+                      <bt:Image size="16" resid="Icon.16x16" />
+                      <bt:Image size="32" resid="Icon.32x32" />
+                      <bt:Image size="80" resid="Icon.80x80" />
+                    </Icon>
+                    <Action xsi:type="ShowTaskpane">
+                      <SourceLocation resid="Taskpane.Url" />
+                    </Action>
+                  </Control>
+                  <Control xsi:type="Button" id="trackerTrackNowButton">
+                    <Label resid="TrackButton.Label" />
+                    <Supertip>
+                      <Title resid="TrackButton.Label" />
+                      <Description resid="TrackButton.Tooltip" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="Icon.16x16" />
+                      <bt:Image size="32" resid="Icon.32x32" />
+                      <bt:Image size="80" resid="Icon.80x80" />
                     </Icon>
                     <Action xsi:type="ExecuteFunction">
-                      <FunctionName>action</FunctionName>
+                      <FunctionName>trackThisEmail</FunctionName>
                     </Action>
                   </Control>
                 </Group>
               </OfficeTab>
             </ExtensionPoint>
+
+            <!-- Smart Alerts on-send (Mailbox 1.12). PromptUser: if the add-in is
+                 unavailable or times out, the user can still choose "Send Anyway". -->
+            <ExtensionPoint xsi:type="LaunchEvent">
+              <LaunchEvents>
+                <LaunchEvent Type="OnMessageSend" FunctionName="onMessageSendHandler" SendMode="PromptUser" />
+              </LaunchEvents>
+              <SourceLocation resid="WebViewRuntime.Url"/>
+            </ExtensionPoint>
           </DesktopFormFactor>
+
+          <!-- Outlook on iOS and Android (best effort). Mobile supports no compose
+               buttons, so tracking there is event-based only. -->
+          <MobileFormFactor>
+            <FunctionFile resid="Commands.Url" />
+            <ExtensionPoint xsi:type="MobileMessageReadCommandSurface">
+              <Group id="trackerMobileReadGroup">
+                <Label resid="GroupLabel" />
+                <Control xsi:type="MobileButton" id="trackerMobilePaneButton">
+                  <Label resid="ListButton.Label" />
+                  <Icon xsi:type="bt:MobileIconList">
+                    <bt:Image size="25" scale="1" resid="Icon.25x25" />
+                    <bt:Image size="25" scale="2" resid="Icon.25x25" />
+                    <bt:Image size="25" scale="3" resid="Icon.25x25" />
+                    <bt:Image size="32" scale="1" resid="Icon.32x32" />
+                    <bt:Image size="32" scale="2" resid="Icon.32x32" />
+                    <bt:Image size="32" scale="3" resid="Icon.32x32" />
+                    <bt:Image size="48" scale="1" resid="Icon.48x48" />
+                    <bt:Image size="48" scale="2" resid="Icon.48x48" />
+                    <bt:Image size="48" scale="3" resid="Icon.48x48" />
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <SourceLocation resid="Taskpane.Url" />
+                  </Action>
+                </Control>
+              </Group>
+            </ExtensionPoint>
+            <ExtensionPoint xsi:type="LaunchEvent">
+              <LaunchEvents>
+                <LaunchEvent Type="OnNewMessageCompose" FunctionName="onNewMessageComposeHandler" />
+                <LaunchEvent Type="OnMessageRecipientsChanged" FunctionName="onMessageRecipientsChangedHandler" />
+              </LaunchEvents>
+              <SourceLocation resid="WebViewRuntime.Url"/>
+            </ExtensionPoint>
+          </MobileFormFactor>
         </Host>
       </Hosts>
       <Resources>
         <bt:Images>
           <bt:Image id="Icon.16x16" DefaultValue="https://localhost:3000/assets/icon-16.png"/>
+          <bt:Image id="Icon.25x25" DefaultValue="https://localhost:3000/assets/icon-25.png"/>
           <bt:Image id="Icon.32x32" DefaultValue="https://localhost:3000/assets/icon-32.png"/>
+          <bt:Image id="Icon.48x48" DefaultValue="https://localhost:3000/assets/icon-48.png"/>
           <bt:Image id="Icon.80x80" DefaultValue="https://localhost:3000/assets/icon-80.png"/>
         </bt:Images>
         <bt:Urls>
           <bt:Url id="Commands.Url" DefaultValue="https://localhost:3000/commands.html" />
           <bt:Url id="Taskpane.Url" DefaultValue="https://localhost:3000/taskpane.html" />
+          <bt:Url id="WebViewRuntime.Url" DefaultValue="https://localhost:3000/commands.html" />
+          <bt:Url id="JSRuntime.Url" DefaultValue="https://localhost:3000/launchevent.js" />
         </bt:Urls>
         <bt:ShortStrings>
-          <bt:String id="GroupLabel" DefaultValue="Contoso Add-in"/>
-          <bt:String id="TaskpaneButton.Label" DefaultValue="Show Task Pane"/>
-          <bt:String id="ActionButton.Label" DefaultValue="Perform an action"/>
+          <bt:String id="GroupLabel" DefaultValue="Email Tracker"/>
+          <bt:String id="ListButton.Label" DefaultValue="Tracked emails"/>
+          <bt:String id="PaneButton.Label" DefaultValue="Tracking"/>
+          <bt:String id="TrackButton.Label" DefaultValue="Track this email"/>
         </bt:ShortStrings>
         <bt:LongStrings>
-          <bt:String id="TaskpaneButton.Tooltip" DefaultValue="Opens a pane that enables users to insert text."/>
-          <bt:String id="ActionButton.Tooltip" DefaultValue="Perform an action when clicked."/>
+          <bt:String id="ListButton.Tooltip" DefaultValue="See which of your tracked emails were opened or clicked."/>
+          <bt:String id="PaneButton.Tooltip" DefaultValue="Turn tracking on or off for this email and see tracking settings."/>
+          <bt:String id="TrackButton.Tooltip" DefaultValue="Add the tracking pixel to this email now (use this if automatic on-send tracking isn't available)."/>
         </bt:LongStrings>
       </Resources>
     </VersionOverrides>

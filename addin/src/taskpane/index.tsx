@@ -1,27 +1,29 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
+import { FluentProvider, webDarkTheme, webLightTheme } from "@fluentui/react-components";
 import App from "./components/App";
-import { FluentProvider, webLightTheme } from "@fluentui/react-components";
 
-/* global document, Office, module, require, HTMLElement */
-
-const title = "Contoso Task Pane Add-in";
+/* global document, Office, HTMLElement */
 
 const rootElement: HTMLElement | null = document.getElementById("container");
 const root = rootElement ? createRoot(rootElement) : undefined;
 
-/* Render application after Office initializes */
+function isDark(): boolean {
+  try {
+    const bg = Office.context.officeTheme?.bodyBackgroundColor;
+    if (!bg) return false;
+    const n = parseInt(bg.replace("#", ""), 16);
+    const lum = 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+    return lum < 128;
+  } catch {
+    return false;
+  }
+}
+
 Office.onReady(() => {
   root?.render(
-    <FluentProvider theme={webLightTheme}>
-      <App title={title} />
-    </FluentProvider>
+    <FluentProvider theme={isDark() ? webDarkTheme : webLightTheme} style={{ minHeight: "100vh" }}>
+      <App />
+    </FluentProvider>,
   );
 });
-
-if ((module as any).hot) {
-  (module as any).hot.accept("./components/App", () => {
-    const NextApp = require("./components/App").default;
-    root?.render(NextApp);
-  });
-}
