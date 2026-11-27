@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "outlook-tracker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "outlook-tracker",
+      // Replace with the id printed by `npx wrangler d1 create outlook-tracker`.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Daily purge of data older than RETENTION_DAYS (03:17 UTC).
+  "triggers": { "crons": ["17 3 * * *"] },
+
+  "vars": {
+    // Origin(s) that host the add-in, comma separated. Must match the add-in's
+    // SourceLocation host, e.g. "https://addin.example.com". Use "*" only for testing.
+    "ALLOWED_ORIGINS": "https://localhost:3000",
+    "RETENTION_DAYS": "90",
+    "AUTOMATED_WINDOW_SECONDS": "10",
+    // "ip_or_ua" | "ip" | "off"
+    "SENDER_MATCH": "ip_or_ua",
+    "SENDER_FINGERPRINT_DAYS": "30"
+  }
+  // Secrets (set with `npx wrangler secret put <NAME>`): API_KEY, LINK_SIGNING_SECRET
+}
