@@ -458,7 +458,12 @@ export default {
       const cors = corsHeaders(req, env);
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
       if (!isAuthorized(req, env)) return json({ error: "unauthorized" }, 401, cors);
-      ctx.waitUntil(recordSenderFingerprint(env, req, now).catch((e) => console.error("fingerprint failed", e)));
+      // On writes, record the sender's IP/UA *before* responding: the add-in inserts the
+      // pixel right after this call and the sender's own client may fetch it immediately
+      // (e.g. Outlook mobile renders the signature while composing).
+      const fpWrite = recordSenderFingerprint(env, req, now).catch((e) => console.error("fingerprint failed", e));
+      if (req.method === "GET") ctx.waitUntil(fpWrite);
+      else await fpWrite;
 
       let res: Response;
       const id = msgPath[1];
