@@ -26,11 +26,15 @@
     "AUTOMATED_WINDOW_SECONDS": "10",
     // "ip_or_ua_network" (same IP, or same user agent on the same network) | "ip_or_ua" | "ip" | "off"
     "SENDER_MATCH": "ip_or_ua_network",
-    "SENDER_FINGERPRINT_DAYS": "30"
-    // Optional custom tracking domain(s) for the URLs inside emails: a JSON map from the
-    // sender's email domain to an origin, "*" = default. Each origin must be a custom domain
-    // of this Worker (the domain's DNS has to be on Cloudflare). Example:
-    // "TRACKING_ORIGINS": "{\"granadafunds.com\":\"https://t.granadafunds.com\",\"*\":\"https://t.elgwailykamal.com\"}"
+    "SENDER_FINGERPRINT_DAYS": "30",
+    // Sign in with Microsoft (README, "Sign in with Microsoft"). People whose work sign-in name is
+    // on one of these domains can sign in and get an account; everyone else is refused.
+    "ALLOWED_DOMAINS": "elgwailykamal.com,granadafunds.com",
+    // Application (client) ID of the "Email Tracker" Entra app registration (home: ElGwaily Kamal).
+    // Not a secret. Remove this line to switch Microsoft sign-in off.
+    "MS_CLIENT_ID": "db5bceca-1cba-4899-9e46-cc1c7725a01a",
+    // Only these Microsoft organisations may sign in: ElGwaily Kamal, Granada Funds.
+    "MS_ALLOWED_TENANTS": "082d7b4b-4c53-4c14-9c14-2c656b037a47,386554b0-0c4b-475f-9b9b-6625854f52aa"
   }
   // Secrets (set with `npx wrangler secret put <NAME>`): API_KEY, LINK_SIGNING_SECRET
 }

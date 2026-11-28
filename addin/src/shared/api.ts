@@ -105,6 +105,8 @@ export interface TeamUser {
   name: string;
   email: string | null;
   role: string;
+  /** Microsoft sign-in names linked to this account. */
+  microsoft?: string[];
   createdAt: number;
   lastSeen: number | null;
   messages: number;
@@ -215,6 +217,8 @@ export const listUsers = (s: TrackerSettings) => request<{ users: TeamUser[] }>(
 export const createUser = (s: TrackerSettings, body: { name: string; email?: string }) =>
   request<{ user: TeamUser; apiKey: string }>(s, "/users", send("POST", body));
 export const deleteUser = (s: TrackerSettings, id: string) => request<{ ok: true }>(s, `/users/${encodeURIComponent(id)}`, send("DELETE"));
+export const setUserRole = (s: TrackerSettings, id: string, role: "admin" | "member") =>
+  request<{ ok: true }>(s, `/users/${encodeURIComponent(id)}`, send("PATCH", { role }));
 export const rotateUserKey = (s: TrackerSettings, id: string) =>
   request<{ apiKey: string }>(s, `/users/${encodeURIComponent(id)}/rotate-key`, send("POST"));
 
@@ -260,3 +264,33 @@ export function sendDiagnostics(s: TrackerSettings, data: Record<string, unknown
     /* diagnostics are best-effort */
   }
 }
+
+// ---- sign in with Microsoft (these work without a saved key)
+export interface MicrosoftSignInResult {
+  token: string;
+  created: boolean;
+  user: Account;
+  signedInAs: string;
+}
+
+async function open<T>(s: TrackerSettings, path: string, init: RequestInit = {}, timeoutMs = 10000): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(apiOrigin(s) + path, {
+      ...init,
+      signal: ctrl.signal,
+      headers: { "Content-Type": "application/json", ...(s.apiKey ? { Authorization: `Bearer ${s.apiKey}` } : {}), ...(init.headers ?? {}) },
+    });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return (await res.json()) as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const authConfig = (s: TrackerSettings) => open<{ microsoft: { clientId: string } | null }>({ ...s, apiKey: "" }, "/auth/config");
+/** With a key or session saved, this links the Microsoft account to that tracker account. */
+export const microsoftSignIn = (s: TrackerSettings, idToken: string, label: string) =>
+  open<MicrosoftSignInResult>(s, "/auth/microsoft", send("POST", { idToken, label }));
+export const signOutSession = (s: TrackerSettings) => open<{ ok: true }>(s, "/auth/signout", send("POST"));

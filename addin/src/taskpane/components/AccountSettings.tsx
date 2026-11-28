@@ -8,6 +8,7 @@ import {
   patchMe,
   pushTest,
   rotateUserKey,
+  setUserRole,
   type Account,
 } from "../../shared/api";
 import { DEFAULT_DASHBOARD_URL, type TrackerSettings } from "../../shared/config";
@@ -232,7 +233,10 @@ export function TeamSettings({ settings, account }: { settings: TrackerSettings;
 
   return (
     <div className={styles.col}>
-      <Text size={200}>Each person gets their own API key and sees only the emails they sent. You are the admin.</Text>
+      <Text size={200}>
+        Each person sees only the emails they sent. People on your allowed domains join by signing in with Microsoft; you can also add someone with
+        a key. Admins can see this list, add and remove people.
+      </Text>
       {users.data?.users.map((u) => (
         <div key={u.id} className={styles.card}>
           <div className={styles.spread}>
@@ -247,6 +251,11 @@ export function TeamSettings({ settings, account }: { settings: TrackerSettings;
           <Text size={200} className={styles.meta} block>
             {u.email ?? "no email"} · {u.lastSeen ? `last used ${fmt(u.lastSeen)}` : "never used"}
           </Text>
+          {!!u.microsoft?.length && (
+            <Text size={200} className={styles.meta} block style={{ overflowWrap: "anywhere" }}>
+              Microsoft sign-in: {u.microsoft.join(", ")}
+            </Text>
+          )}
           {u.id !== "owner" && u.id !== account.id && (
             <div className={styles.row} style={{ marginTop: 4 }}>
               <Button
@@ -259,6 +268,9 @@ export function TeamSettings({ settings, account }: { settings: TrackerSettings;
                 }
               >
                 New key
+              </Button>
+              <Button size="small" onClick={() => act(async () => void (await setUserRole(settings, u.id, u.role === "admin" ? "member" : "admin")))}>
+                {u.role === "admin" ? "Make member" : "Make admin"}
               </Button>
               {confirm === u.id ? (
                 <Button size="small" appearance="primary" onClick={() => act(async () => (await deleteUser(settings, u.id), setConfirm(null)))}>

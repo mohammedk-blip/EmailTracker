@@ -31,6 +31,8 @@ module.exports = async (env, options) => {
       // Standalone bundle (no shared chunks): classic Outlook on Windows loads this
       // file directly in its JavaScript-only runtime for OnMessageSend.
       launchevent: "./src/launchevent/launchevent.ts",
+      // The page Microsoft's sign-in pop-up returns to (dashboard only).
+      authRedirect: "./src/auth/redirect.ts",
     },
     output: {
       clean: true,
@@ -79,8 +81,14 @@ module.exports = async (env, options) => {
         template: "./src/taskpane/taskpane.html",
         chunks: ["polyfill", "taskpane", "react"],
       }),
+      new HtmlWebpackPlugin({
+        filename: "auth-redirect.html",
+        template: "./src/auth/redirect.html",
+        chunks: ["authRedirect"],
+      }),
       new CopyWebpackPlugin({
         patterns: [
+          { from: "src/auth/_headers", to: "_headers", toType: "file" },
           {
             from: "assets/*",
             to: "assets/[name][ext][query]",

@@ -5,6 +5,7 @@ import { classify } from "../src/classify";
 import { messagePoints, scoreRecipients, tierFor } from "../src/engagement";
 import { localDayHour, runDigests } from "../src/notify";
 import { neverTrackMatches, sanitizeSettings } from "../src/auth";
+import { resetJwksCache } from "../src/microsoft";
 import { b64u, encryptPayload, http, isPushEndpoint, vapidAuthorization, getVapidKeys } from "../src/webpush";
 
 const BASE = "https://track.test";
@@ -44,7 +45,7 @@ async function newUser(name = "Analyst", email?: string): Promise<{ id: string; 
 
 beforeEach(async () => {
   await env.DB.batch(
-    ["opens", "clicks", "messages", "sender_fingerprints", "signatures", "push_subscriptions", "diag", "kv"].map((t) =>
+    ["opens", "clicks", "messages", "sender_fingerprints", "signatures", "push_subscriptions", "diag", "kv", "identities", "sessions"].map((t) =>
       env.DB.prepare(`DELETE FROM ${t}`),
     ),
   );
@@ -646,5 +647,183 @@ describe("diagnostics and retention", () => {
 
   it("sanitizeSettings fills defaults", () => {
     expect(sanitizeSettings({})).toMatchObject({ neverTrack: [], alertOnOpen: true, alertOnClick: true, digestEnabled: false });
+  });
+});
+
+describe("sign in with Microsoft", () => {
+  const CLIENT = "11111111-2222-4333-8444-555555555555";
+  const TID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const OID = "99999999-8888-4777-8666-555555555555";
+  let pair: CryptoKeyPair;
+  let other: CryptoKeyPair;
+  const enc = (o: unknown) => b64u.enc(new TextEncoder().encode(JSON.stringify(o)));
+  const gen = () =>
+    crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, [
+      "sign",
+      "verify",
+    ]) as Promise<CryptoKeyPair>;
+
+  async function idToken(claims: Record<string, unknown> = {}, opts: { key?: CryptoKey; kid?: string; alg?: string } = {}) {
+    const now = Math.floor(Date.now() / 1000);
+    const tid = (claims.tid as string) ?? TID;
+    const body = {
+      aud: CLIENT, iss: `https://login.microsoftonline.com/${tid}/v2.0`, exp: now + 3600, nbf: now - 60,
+      tid, oid: OID, preferred_username: "Ana@Firm.test", name: "Ana Analyst", ...claims,
+    };
+    const head = `${enc({ alg: opts.alg ?? "RS256", kid: opts.kid ?? "k1", typ: "JWT" })}.${enc(body)}`;
+    const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", opts.key ?? pair.privateKey, new TextEncoder().encode(head));
+    return `${head}.${b64u.enc(new Uint8Array(sig))}`;
+  }
+  const signIn = (token: string, headers: Record<string, string> = {}, label?: string) =>
+    call("/auth/microsoft", { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ idToken: token, label }) });
+
+  beforeEach(async () => {
+    pair ??= await gen();
+    other ??= await gen();
+    resetJwksCache();
+    const jwk = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey;
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: any, init?: any) => {
+      const u = typeof input === "string" ? input : input.url;
+      if (u.startsWith("https://login.microsoftonline.com/common/discovery/v2.0/keys")) {
+        return new Response(JSON.stringify({ keys: [{ ...jwk, kid: "k1", use: "sig" }] }), { headers: { "Content-Type": "application/json" } });
+      }
+      return real(input, init);
+    });
+  });
+
+  it("tells the add-in whether Microsoft sign-in is set up", async () => {
+    expect(await j(await call("/auth/config"))).toEqual({ microsoft: { clientId: CLIENT } });
+    expect(await j(await call("/auth/config", {}, { ...env, MS_CLIENT_ID: "" }))).toEqual({ microsoft: null });
+    expect(await j(await call("/auth/config", {}, { ...env, ALLOWED_DOMAINS: "" }))).toEqual({ microsoft: null });
+    expect((await call("/auth/microsoft", { method: "POST", body: "{}" }, { ...env, MS_CLIENT_ID: "" })).status).toBe(404);
+  });
+
+  it("creates a member account for an allowed domain and signs the same person in again", async () => {
+    const r = await signIn(await idToken());
+    expect(r.status).toBe(201);
+    const a = await j(r);
+    expect(a.created).toBe(true);
+    expect(a.user).toMatchObject({ role: "member", email: "ana@firm.test", name: "Ana Analyst" });
+    expect(a.token).toMatch(/^ets_[0-9a-f]{64}$/);
+    expect((await j(await api("/me", "GET", undefined, a.token))).id).toBe(a.user.id);
+    // Only the hash of the session token is stored.
+    const rows = await env.DB.prepare("SELECT token_hash FROM sessions").all<{ token_hash: string }>();
+    expect(rows.results.map((x) => x.token_hash)).not.toContain(a.token);
+
+    const again = await signIn(await idToken());
+    expect(again.status).toBe(200);
+    const b = await j(again);
+    expect(b.created).toBe(false);
+    expect(b.user.id).toBe(a.user.id);
+    expect(b.token).not.toBe(a.token);
+    expect((await api("/me", "GET", undefined, a.token)).status).toBe(200); // both devices stay signed in
+    // A new member sees only their own emails.
+    await register({ id: ID, subject: "Owner's", recipients: ["x@client.com"] });
+    expect((await j(await api("/messages", "GET", undefined, a.token))).messages).toHaveLength(0);
+    expect((await api("/users", "GET", undefined, a.token)).status).toBe(403);
+  });
+
+  it("refuses domains that are not on the list, personal accounts and guests", async () => {
+    const r = await signIn(await idToken({ preferred_username: "eve@elsewhere.test" }));
+    expect(r.status).toBe(403);
+    expect((await j(r)).error).toBe("domain_not_allowed");
+    expect((await signIn(await idToken({ preferred_username: "eve@sub.firm.test" }))).status).toBe(403);
+    expect((await signIn(await idToken({ preferred_username: "eve@notfirm.test" }))).status).toBe(403);
+    // The freely editable `email` claim is ignored.
+    expect((await signIn(await idToken({ preferred_username: "eve@elsewhere.test", email: "ana@firm.test" }))).status).toBe(403);
+    expect((await j(await signIn(await idToken({ tid: "9188040d-6c67-4c5b-b112-36a304b66dad" })))).reason).toBe("personal_account");
+    expect((await j(await signIn(await idToken({ preferred_username: "ana_firm.test#EXT#@x.onmicrosoft.com" })))).reason).toBe("no_sign_in_name");
+    const users = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>();
+    expect(users!.n).toBe(1);
+  });
+
+  it("rejects forged, expired and misdirected tokens", async () => {
+    const reason = async (t: string) => {
+      const r = await signIn(t);
+      expect(r.status).toBe(401);
+      return (await j(r)).reason;
+    };
+    expect(await reason(await idToken({}, { key: other.privateKey }))).toBe("bad_signature");
+    expect(await reason(await idToken({}, { kid: "nope" }))).toBe("unknown_signing_key");
+    expect(await reason(await idToken({ aud: "some-other-app" }))).toBe("wrong_audience");
+    expect(await reason(await idToken({ iss: "https://login.microsoftonline.com/common/v2.0" }))).toBe("wrong_issuer");
+    expect(await reason(await idToken({ exp: Math.floor(Date.now() / 1000) - 3600 }))).toBe("token_expired");
+    expect(await reason(await idToken({ oid: undefined }))).toBe("missing_claims");
+    expect(await reason("not.a.token")).toBe("malformed_token");
+    const t = await idToken();
+    const [h, p, s] = t.split(".");
+    const tampered = `${h}.${enc({ ...JSON.parse(atob(p.replace(/-/g, "+").replace(/_/g, "/"))), preferred_username: "boss@firm.test" })}.${s}`;
+    expect(await reason(tampered)).toBe("bad_signature");
+    expect(await reason(`${enc({ alg: "none", kid: "k1" })}.${p}.`)).toBe("unsupported_token");
+    expect((await signIn(await idToken(), {}, undefined)).status).toBe(201); // sanity: a good token still works
+  });
+
+  it("can limit sign-in to named organisations", async () => {
+    const e = { ...env, MS_ALLOWED_TENANTS: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" };
+    const r = await call("/auth/microsoft", { method: "POST", body: JSON.stringify({ idToken: await idToken() }) }, e);
+    expect((await j(r)).reason).toBe("tenant_not_allowed");
+  });
+
+  it("links a Microsoft account to the account already signed in with a key", async () => {
+    await register({ id: ID, subject: "Before", recipients: ["x@client.com"] });
+    const r = await signIn(await idToken({ preferred_username: "boss@firm.test", oid: "12121212-3434-4565-8787-909090909090" }), auth());
+    expect(r.status).toBe(200);
+    const a = await j(r);
+    expect(a.user.id).toBe("owner");
+    expect(a.created).toBe(false);
+    // The owner's second mailbox, in another organisation, joins the same account.
+    const r2 = await signIn(
+      await idToken({ preferred_username: "boss@fund.test", tid: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", oid: "23232323-3434-4565-8787-909090909090" }),
+      auth(a.token),
+    );
+    expect((await j(r2)).user.id).toBe("owner");
+    // From now on either mailbox signs in to the owner account without a key, and sees its emails.
+    const b = await j(await signIn(await idToken({ preferred_username: "boss@fund.test", tid: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", oid: "23232323-3434-4565-8787-909090909090" })));
+    expect(b.user).toMatchObject({ id: "owner", role: "admin" });
+    expect((await j(await api("/messages", "GET", undefined, b.token))).messages).toHaveLength(1);
+    const list = await j(await api("/users"));
+    expect(list.users.find((u: any) => u.id === "owner").microsoft.sort()).toEqual(["boss@firm.test", "boss@fund.test"]);
+    // Someone else's key can't take over an identity that is already linked.
+    const u = await newUser("Other");
+    expect((await signIn(await idToken({ preferred_username: "boss@firm.test", oid: "12121212-3434-4565-8787-909090909090" }), auth(u.key))).status).toBe(409);
+  });
+
+  it("attaches the first sign-in to an account the admin created with that email", async () => {
+    const u = await newUser("Ana", "ana@firm.test");
+    const a = await j(await signIn(await idToken()));
+    expect(a.created).toBe(false);
+    expect(a.user.id).toBe(u.id);
+  });
+
+  it("signs out one session, lets an admin change roles, and removing a person ends their access", async () => {
+    const a = await j(await signIn(await idToken()));
+    const b = await j(await signIn(await idToken()));
+    expect((await call("/auth/signout", { method: "POST", headers: auth(a.token) })).status).toBe(200);
+    expect((await api("/me", "GET", undefined, a.token)).status).toBe(401);
+    expect((await api("/me", "GET", undefined, b.token)).status).toBe(200);
+
+    expect((await api(`/users/${a.user.id}`, "PATCH", { role: "admin" }, b.token)).status).toBe(403);
+    expect((await api(`/users/${a.user.id}`, "PATCH", { role: "boss" })).status).toBe(400);
+    expect((await api("/users/owner", "PATCH", { role: "member" })).status).toBe(400);
+    expect((await api(`/users/${a.user.id}`, "PATCH", { role: "admin" })).status).toBe(200);
+    expect((await api("/users", "GET", undefined, b.token)).status).toBe(200);
+
+    expect((await api(`/users/${a.user.id}`, "DELETE")).status).toBe(200);
+    expect((await api("/me", "GET", undefined, b.token)).status).toBe(401);
+    const left = await env.DB.prepare("SELECT (SELECT COUNT(*) FROM sessions) AS s, (SELECT COUNT(*) FROM identities) AS i").first<{ s: number; i: number }>();
+    expect(left).toEqual({ s: 0, i: 0 });
+    // They can come back (their domain is still allowed) but start as a fresh member.
+    const c = await j(await signIn(await idToken()));
+    expect(c.created).toBe(true);
+    expect(c.user.role).toBe("member");
+  });
+
+  it("stops accepting a session that has expired", async () => {
+    const a = await j(await signIn(await idToken()));
+    await env.DB.prepare("UPDATE sessions SET expires_at = ?1").bind(Date.now() - 1000).run();
+    expect((await api("/me", "GET", undefined, a.token)).status).toBe(401);
+    await purgeOld(env);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM sessions").first<{ n: number }>())!.n).toBe(0);
   });
 });

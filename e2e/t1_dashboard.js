@@ -93,6 +93,24 @@ const fs = require('fs');
   check('member has no Team section', !(await page.getByRole('button', { name: 'Team' }).count()));
   check('member dashboard: no page errors', errors.length === 0, errors.join(' | '));
 
+  // Sign in with Microsoft: hidden until the tracker has it set up, then it replaces the key fields
+  await page.getByRole('button', { name: /Connection/ }).click();
+  await page.getByLabel('API key').waitFor({ timeout: 5000 });
+  check('no Microsoft button when sign-in is not set up; key fields shown', !(await page.getByRole('button', { name: /Microsoft/ }).count()));
+  ({ page, errors } = await open(browser, `${A}/dashboard.html`, 'none', { localStorage: { apiUrl: B, apiKey: '' } }));
+  await page.route('**/auth/config', (r) => r.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ microsoft: { clientId: '11111111-2222-4333-8444-555555555555' } }) }));
+  await page.reload();
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Sign in with Microsoft' }).waitFor({ timeout: 15000 });
+  check('new person sees "Sign in with Microsoft" and no key fields', !(await page.getByLabel('API key').count()));
+  await page.getByRole('button', { name: 'Use a key instead' }).click();
+  await page.getByLabel('API key').waitFor({ timeout: 5000 });
+  check('"Use a key instead" brings the key fields back', true);
+  const bridge = await page.request.get(`${A}/auth-redirect.html`);
+  const bridgeHtml = await bridge.text();
+  check('sign-in return page is built, titled "Signing in" and loads its script', bridge.ok() && bridgeHtml.includes('<title>Signing in</title>') && /authRedirect/.test(bridgeHtml), bridgeHtml.slice(0, 200));
+  await page.screenshot({ path: 'dash-signin.png', fullPage: true });
+
   // notification deep link
   ({ page } = await open(browser, `${A}/dashboard.html#m=seedmsgA000000000001`, 'none', { localStorage: { apiUrl: B, apiKey: KEY } }));
   await page.getByText('Show all emails').waitFor({ timeout: 15000 });

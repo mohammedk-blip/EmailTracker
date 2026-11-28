@@ -20,6 +20,12 @@ export interface Env {
    * Each origin must be a custom domain / route of this Worker.
    */
   TRACKING_ORIGINS?: string;
+  /** Application (client) ID of this tracker's Microsoft Entra app registration. Unset = no Microsoft sign-in. */
+  MS_CLIENT_ID?: string;
+  /** Comma-separated email domains whose people may sign in with Microsoft, e.g. "firm.com,fund.com". */
+  ALLOWED_DOMAINS?: string;
+  /** Optional comma-separated Microsoft tenant ids; when set, only these organisations may sign in. */
+  MS_ALLOWED_TENANTS?: string;
 }
 
 export const DAY_MS = 86_400_000;
