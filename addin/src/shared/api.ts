@@ -1,4 +1,5 @@
 import { apiOrigin, type TrackerSettings } from "./config";
+import { mark } from "./mailbox";
 
 export interface RegisterRequest {
   id: string;
@@ -53,12 +54,14 @@ async function request<T>(s: TrackerSettings, path: string, init: RequestInit = 
   if (!s.apiKey) throw new Error("No API key configured. Open the Email Tracker pane > Settings.");
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  mark(`start fetch ${init.method ?? "GET"} ${path.split("?")[0]}`);
   try {
     const res = await fetch(apiOrigin(s) + path, {
       ...init,
       signal: ctrl.signal,
       headers: { Authorization: `Bearer ${s.apiKey}`, "Content-Type": "application/json", ...(init.headers ?? {}) },
     });
+    mark(`fetch status ${res.status}`);
     if (!res.ok) throw new Error(`Tracker API ${res.status}: ${await res.text()}`);
     return (await res.json()) as T;
   } finally {
@@ -78,3 +81,21 @@ export const listMessages = (s: TrackerSettings, opts: { sender?: string; limit?
   q.set("limit", String(opts.limit ?? 50));
   return request<{ messages: TrackedMessage[] }>(s, `/messages?${q}`);
 };
+
+/**
+ * Fire-and-forget diagnostic report (steps reached, timings, Outlook client info).
+ * Uses keepalive so it can finish after the handler signals completion. Never throws.
+ */
+export function sendDiagnostics(s: TrackerSettings, data: Record<string, unknown>): void {
+  try {
+    if (!s.apiKey) return;
+    fetch(apiOrigin(s) + "/diag", {
+      method: "POST",
+      keepalive: true,
+      headers: { Authorization: `Bearer ${s.apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(data).slice(0, 8000),
+    }).catch(() => undefined);
+  } catch {
+    /* diagnostics are best-effort */
+  }
+}

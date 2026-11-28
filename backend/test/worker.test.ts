@@ -198,3 +198,11 @@ describe("classify()", () => {
     expect(classify(base, t0 + 10_000, t0, 10_000).classification).toBe("human");
   });
 });
+
+describe("POST /diag", () => {
+  it("requires the API key and accepts reports", async () => {
+    expect((await call("/diag", { method: "POST", body: "{}" })).status).toBe(401);
+    const ok = await call("/diag", { method: "POST", headers: AUTH, body: JSON.stringify({ handler: "x" }) });
+    expect(ok.status).toBe(204);
+  });
+});

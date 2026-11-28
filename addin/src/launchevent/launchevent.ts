@@ -9,15 +9,17 @@
  */
 import { pixelTag, generateTrackingId } from "../shared/tracking";
 import { loadSettings } from "../shared/config";
-import { registerMessage, updateMessage } from "../shared/api";
+import { registerMessage, sendDiagnostics, updateMessage } from "../shared/api";
 import { applyTracking, shouldTrack } from "../shared/trackFlow";
 import {
   composeItem,
   getAllRecipients,
   getSession,
   getSubject,
+  mark,
   notify,
   senderEmail,
+  trace,
   setSession,
   SESSION_ID,
   SESSION_TRACK,
@@ -25,19 +27,51 @@ import {
 
 const NOTICE = "trackerNotice";
 
+/** Hard limit for the whole on-send handler; after this the email is sent untracked. */
+const ONSEND_BUDGET_MS = 15000;
+
+function clientInfo(): Record<string, unknown> {
+  try {
+    const d = Office.context.diagnostics;
+    return {
+      host: d?.host,
+      platform: d?.platform,
+      version: d?.version,
+      mailbox112: Office.context.requirements.isSetSupported("Mailbox", "1.12"),
+    };
+  } catch {
+    return {};
+  }
+}
+
 /** Desktop + web (Mailbox 1.12): runs when the user clicks Send. */
 async function onMessageSendHandler(event: Office.AddinCommands.Event) {
-  try {
-    const s = loadSettings();
-    if (s.apiKey && (await shouldTrack(composeItem(), s))) {
-      const r = await applyTracking(s, "onsend");
-      if (!r.tracked) console.log(`Email Tracker: not tracked (${r.reason})`);
-    }
-  } catch (e) {
-    // Never stop someone sending mail because tracking failed.
-    console.error("Email Tracker: on-send tracking failed", e);
-  } finally {
+  const started = Date.now();
+  mark("onMessageSend start");
+  let finished = false;
+  let outcome = "unknown";
+  const s = loadSettings();
+  // Signal completion exactly once: whichever comes first, the work or the watchdog.
+  const finish = (why: string) => {
+    if (finished) return;
+    finished = true;
+    outcome = why;
+    mark(`complete (${why})`);
+    sendDiagnostics(s, { handler: "onMessageSend", outcome, ms: Date.now() - started, trace, client: clientInfo() });
+    // Never stop someone sending mail because tracking failed or was slow.
     event.completed({ allowEvent: true });
+  };
+  const watchdog = setTimeout(() => finish("watchdog timeout"), ONSEND_BUDGET_MS);
+  try {
+    if (!s.apiKey) return finish("no api key");
+    if (!(await shouldTrack(composeItem(), s))) return finish("tracking off for this email");
+    const r = await applyTracking(s, "onsend");
+    finish(r.tracked ? `tracked ${r.id}` : `not tracked: ${r.reason}`);
+  } catch (e) {
+    console.error("Email Tracker: on-send tracking failed", e);
+    finish(`error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  } finally {
+    clearTimeout(watchdog);
   }
 }
 
@@ -118,3 +152,14 @@ Office.actions.associate("onMessageSendHandler", onMessageSendHandler);
 Office.actions.associate("onNewMessageComposeHandler", onNewMessageComposeHandler);
 Office.actions.associate("onMessageRecipientsChangedHandler", onMessageRecipientsChangedHandler);
 Office.actions.associate("trackThisEmail", trackThisEmail);
+
+// Diagnostics: report that the event runtime loaded at all. (Classic Outlook on
+// Windows never calls Office.onReady in its JS-only runtime, so this is silent there.)
+try {
+  Office.onReady(() => {
+    mark("runtime ready");
+    sendDiagnostics(loadSettings(), { handler: "runtime-loaded", trace, client: clientInfo() });
+  });
+} catch {
+  /* best-effort */
+}

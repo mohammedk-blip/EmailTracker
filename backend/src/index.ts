@@ -424,6 +424,7 @@ export async function purgeOld(env: Env, now = Date.now()): Promise<void> {
     env.DB.prepare("DELETE FROM opens WHERE opened_at < ?1").bind(cutoff),
     env.DB.prepare("DELETE FROM clicks WHERE clicked_at < ?1").bind(cutoff),
     env.DB.prepare("DELETE FROM sender_fingerprints WHERE last_seen < ?1").bind(fpCutoff),
+    env.DB.prepare("DELETE FROM diag WHERE created_at < ?1").bind(now - 7 * DAY_MS),
   ]);
 }
 
@@ -451,6 +452,21 @@ export default {
     if (click && req.method === "GET") return handleClick(req, env, ctx, click[1], url, now);
 
     if (path === "/health") return json({ ok: true });
+
+    // Add-in diagnostics (steps reached by event handlers). Logged only, never stored.
+    if (path === "/diag") {
+      const cors = corsHeaders(req, env);
+      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+      if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405, cors);
+      if (!isAuthorized(req, env)) return json({ error: "unauthorized" }, 401, cors);
+      const body = (await req.text()).slice(0, 8000);
+      const ua = req.headers.get("User-Agent");
+      console.log(JSON.stringify({ diag: true, ua, body }));
+      await env.DB.prepare("INSERT INTO diag (created_at, user_agent, body) VALUES (?1, ?2, ?3)")
+        .bind(now, ua?.slice(0, 512) ?? null, body)
+        .run();
+      return new Response(null, { status: 204, headers: cors });
+    }
 
     // ---- authenticated API
     const msgPath = /^\/messages(?:\/([^/]+))?$/.exec(path);

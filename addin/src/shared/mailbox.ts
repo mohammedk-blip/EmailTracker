@@ -5,28 +5,54 @@
 
 type Compose = Office.MessageCompose;
 
-function wrap<T>(fn: (cb: (r: Office.AsyncResult<T>) => void) => void): Promise<T> {
-  return new Promise((resolve, reject) =>
-    fn((r) => (r.status === Office.AsyncResultStatus.Succeeded ? resolve(r.value) : reject(r.error))),
-  );
+/** Steps reached by the current handler, reported to the backend for diagnosis. */
+export const trace: string[] = [];
+const T0 = Date.now();
+export const mark = (step: string) => trace.push(`${Date.now() - T0}ms ${step}`);
+
+/**
+ * Wraps a callback-style Office.js call. Some Outlook clients occasionally never
+ * invoke the callback; without a limit the on-send handler would wait forever and
+ * Outlook would show "taking longer than expected". So every call gets a timeout.
+ */
+function wrap<T>(label: string, fn: (cb: (r: Office.AsyncResult<T>) => void) => void, timeoutMs = 5000): Promise<T> {
+  mark(`start ${label}`);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      mark(`TIMEOUT ${label}`);
+      reject(new Error(`Outlook didn't answer ${label} within ${timeoutMs / 1000}s`));
+    }, timeoutMs);
+    try {
+      fn((r) => {
+        clearTimeout(timer);
+        mark(`${r.status === Office.AsyncResultStatus.Succeeded ? "ok" : "fail"} ${label}`);
+        if (r.status === Office.AsyncResultStatus.Succeeded) resolve(r.value);
+        else reject(r.error);
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      mark(`threw ${label}`);
+      reject(e);
+    }
+  });
 }
 
 export const composeItem = () => Office.context.mailbox.item as unknown as Compose;
 
 export const getBodyHtml = (item: Compose) =>
-  wrap<string>((cb) => item.body.getAsync(Office.CoercionType.Html, cb));
+  wrap<string>("body.getAsync", (cb) => item.body.getAsync(Office.CoercionType.Html, cb));
 
 export const setBodyHtml = (item: Compose, html: string) =>
-  wrap<void>((cb) => item.body.setAsync(html, { coercionType: Office.CoercionType.Html }, cb));
+  wrap<void>("body.setAsync", (cb) => item.body.setAsync(html, { coercionType: Office.CoercionType.Html }, cb));
 
-export const getBodyType = (item: Compose) => wrap<Office.CoercionType>((cb) => item.body.getTypeAsync(cb));
+export const getBodyType = (item: Compose) => wrap<Office.CoercionType>("body.getTypeAsync", (cb) => item.body.getTypeAsync(cb));
 
-export const getSubject = (item: Compose) => wrap<string>((cb) => item.subject.getAsync(cb));
+export const getSubject = (item: Compose) => wrap<string>("subject.getAsync", (cb) => item.subject.getAsync(cb));
 
 export async function getAllRecipients(item: Compose): Promise<string[]> {
   const fields = [item.to, item.cc, item.bcc].filter(Boolean) as Office.Recipients[];
   const lists = await Promise.all(
-    fields.map((f) => wrap<Office.EmailAddressDetails[]>((cb) => f.getAsync(cb)).catch(() => [])),
+    fields.map((f) => wrap<Office.EmailAddressDetails[]>("recipients.getAsync", (cb) => f.getAsync(cb)).catch(() => [])),
   );
   return [...new Set(lists.flat().map((r) => r.emailAddress).filter(Boolean))];
 }
@@ -48,7 +74,7 @@ export const SESSION_ID = "tracker.id";
 export async function getSession(item: Compose, key: string): Promise<string | undefined> {
   if (!item.sessionData) return undefined;
   try {
-    return await wrap<string>((cb) => item.sessionData.getAsync(key, cb));
+    return await wrap<string>(`sessionData.getAsync ${key}`, (cb) => item.sessionData.getAsync(key, cb));
   } catch {
     return undefined; // key not set yet
   }
@@ -56,7 +82,7 @@ export async function getSession(item: Compose, key: string): Promise<string | u
 
 export async function setSession(item: Compose, key: string, value: string): Promise<void> {
   if (!item.sessionData) throw new Error("This Outlook version doesn't support per-email settings (Mailbox 1.11).");
-  await wrap<void>((cb) => item.sessionData.setAsync(key, value, cb));
+  await wrap<void>(`sessionData.setAsync ${key}`, (cb) => item.sessionData.setAsync(key, value, cb));
 }
 
 export function notify(item: Compose, key: string, message: string, error = false): void {
