@@ -140,6 +140,8 @@ When the two addresses were in the To line only as typed text that Outlook had n
 
 So turning notifications on works in a normal browser; it fails only where the browser refuses permission without asking.
 
+A second test alert (6:52 AM) was also accepted, but the owner saw no banner either time. Asking Chrome what it is showing (`registration.getNotifications()`) listed the pushed alert ("Email Tracker | Notifications are working. You'll be told when a tracked email is opened or a link is clicked.") and a locally raised one. So delivery works all the way into Chrome; the banner is being held back by macOS (Chrome's notifications off or a Focus mode).
+
 ### Note for the code owner
 
 The message "Notifications were not allowed…" is shown both when the user declines the prompt and when the browser blocks the request without ever asking (as here). If the owner originally saw this same message, the first thing to find out is which browser they were in, and whether it was the dashboard page or the Outlook add-in pane (the pane is an iframe, where browsers do not offer the permission prompt).
