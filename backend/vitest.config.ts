@@ -19,6 +19,7 @@ export default defineConfig(async () => {
             SENDER_FINGERPRINT_DAYS: "30",
             MS_CLIENT_ID: "11111111-2222-4333-8444-555555555555",
             ALLOWED_DOMAINS: "firm.test, fund.test",
+            MS_ALLOWED_TENANTS: "",
             TEST_MIGRATIONS: migrations,
           },
         },
