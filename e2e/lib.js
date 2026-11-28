@@ -1,6 +1,9 @@
 const { chromium } = require('playwright');
 const { execSync } = require('child_process');
-const B = 'http://localhost:8787', A = 'http://localhost:3000', KEY = 'local-owner-key-0000000000000000';
+// Defaults are the local servers; override with E2E_API / E2E_ADDIN / E2E_KEY (and E2E_PROXY for the browser).
+const B = process.env.E2E_API || 'http://localhost:8787', A = process.env.E2E_ADDIN || 'http://localhost:3000';
+const KEY = process.env.E2E_KEY || 'local-owner-key-0000000000000000';
+const launch = () => chromium.launch(process.env.E2E_PROXY ? { proxy: { server: process.env.E2E_PROXY } } : {});
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : '  <<< ' + extra}`); };
 const api = (path, method = 'GET', body, key = KEY) => {
@@ -58,7 +61,7 @@ const officeStub = (mode, opts = {}) => `
   };
 })();`;
 async function open(browser, url, mode, opts = {}, ctxOpts = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 420, height: 900 }, ...ctxOpts });
+  const ctx = await browser.newContext({ viewport: { width: 420, height: 900 }, ignoreHTTPSErrors: !!process.env.E2E_PROXY, ...ctxOpts });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -74,4 +77,4 @@ const runHandler = (page, name) => page.evaluate((n) => new Promise((res) => {
   window.__h[n]({ completed: (o) => { clearTimeout(t); res({ completed: true, opts: o || null }); } });
 }), name);
 const SETTINGS = { apiUrl: B, apiKey: KEY, trackByDefault: true, trackLinks: false, trackOnMobile: true, mobileSignatureHtml: '<b>Mo</b>', diagnostics: false };
-module.exports = { chromium, B, A, KEY, check, api, open, runHandler, SETTINGS, summary: () => { console.log(`\n${pass} passed, ${fail} failed`); return fail; } };
+module.exports = { chromium, launch, B, A, KEY, check, api, open, runHandler, SETTINGS, summary: () => { console.log(`\n${pass} passed, ${fail} failed`); return fail; } };
