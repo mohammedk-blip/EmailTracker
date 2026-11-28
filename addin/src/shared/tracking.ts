@@ -18,7 +18,11 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** The pixel address comes from the tracker; only a plain tracker image address is ever put into an email. */
+const PIXEL_URL_RE = /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/o\/[A-Za-z0-9_-]{16,64}\.gif$/;
+
 export function pixelTag(pixelUrl: string): string {
+  if (!PIXEL_URL_RE.test(pixelUrl)) throw new Error("The tracker returned an unexpected tracking address.");
   // Explicit size + display:block + empty alt keeps it invisible in every client
   // and avoids a "broken image" icon when images are blocked.
   return (
@@ -69,7 +73,7 @@ function decodeEntities(s: string): string {
 }
 
 function encodeAttr(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 const HREF_RE = /(<a\b[^>]*?\bhref\s*=\s*)(["'])(.*?)\2/gi;
@@ -92,8 +96,10 @@ export function extractLinks(html: string, origins: string | string[]): string[]
 /** Replaces each original href with its tracked equivalent (map from extractLinks -> backend). */
 export function rewriteLinks(html: string, tracked: Record<string, string>): string {
   return html.replace(HREF_RE, (whole, prefix: string, quote: string, raw: string) => {
-    const t = tracked[decodeEntities(raw.trim())];
-    return t ? `${prefix}${quote}${encodeAttr(t)}${quote}` : whole;
+    const key = decodeEntities(raw.trim());
+    // Own properties only: a quoted link like href="toString" must not pick up Object.prototype members.
+    const t = Object.prototype.hasOwnProperty.call(tracked, key) ? tracked[key] : undefined;
+    return typeof t === "string" ? `${prefix}${quote}${encodeAttr(t)}${quote}` : whole;
   });
 }
 

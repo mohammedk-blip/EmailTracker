@@ -251,6 +251,27 @@ export const putSignature = (s: TrackerSettings, email: string, html: string) =>
  * Fire-and-forget diagnostic report (steps reached, timings, Outlook client info).
  * Uses keepalive so it can finish after the handler signals completion. Never throws.
  */
+/**
+ * Diagnostics must never carry who an email is to or what it is about. Call sites log counts only;
+ * this is the backstop: every email address in any string is replaced, as are deal names and
+ * addresses inside request paths. The mailbox the add-in runs in (`client.mailbox`) is kept.
+ */
+export function scrubDiagnostics(v: unknown, key = ""): unknown {
+  if (typeof v === "string") {
+    if (key === "mailbox") return v;
+    return v
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[address]")
+      .replace(/\/(deals|signatures)\/[^\s?"']+/g, "/$1/[redacted]");
+  }
+  if (Array.isArray(v)) return v.map((x) => scrubDiagnostics(x));
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) out[k] = scrubDiagnostics(x, k);
+    return out;
+  }
+  return v;
+}
+
 export function sendDiagnostics(s: TrackerSettings, data: Record<string, unknown>): void {
   try {
     if (!s.apiKey || s.diagnostics === false) return;
@@ -258,7 +279,7 @@ export function sendDiagnostics(s: TrackerSettings, data: Record<string, unknown
       method: "POST",
       keepalive: true,
       headers: { Authorization: `Bearer ${s.apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify(data).slice(0, 8000),
+      body: JSON.stringify(scrubDiagnostics(data)).slice(0, 8000),
     }).catch(() => undefined);
   } catch {
     /* diagnostics are best-effort */
@@ -305,3 +326,14 @@ export const connectorPending = (s: TrackerSettings, req: string) =>
   open<PendingConnection>({ ...s, apiKey: "" }, `/auth/connector?req=${encodeURIComponent(req)}`);
 export const connectorApprove = (s: TrackerSettings, req: string, approve: boolean) =>
   open<{ redirectTo: string }>(s, "/auth/connector", send("POST", { req, approve }));
+
+// ---- apps (Claude) this person has connected
+export interface ConnectedApp {
+  id: string;
+  client: string;
+  createdAt: number;
+  expiresAt: number | null;
+}
+export const listConnectors = (s: TrackerSettings) => request<{ connectors: ConnectedApp[] }>(s, "/me/connectors");
+export const disconnectConnector = (s: TrackerSettings, id: string) =>
+  request<{ ok: true }>(s, `/me/connectors/${encodeURIComponent(id)}`, send("DELETE"));

@@ -1,13 +1,14 @@
 import { authenticate, handleMe, handleSignOut, handleUsers, neverTrackMatches, type User } from "./auth";
 import { handleAuthConfig, handleMicrosoftSignIn } from "./microsoft";
 import type { ApiCall } from "./claude";
-import { connectorApproval, connectorAuthorize, connectorProvider, makeMcpHandler } from "./connector";
+import { connectorApproval, connectorAuthorize, connectorProvider, listConnectors, makeMcpHandler, revokeAllConnectors, revokeConnector } from "./connector";
 import { classify, type RequestFingerprint } from "./classify";
 import { scoreRecipients } from "./engagement";
 import { loadMessages, VISIBLE } from "./messages";
 import { alertFirstClick, alertFirstOpen, buildDigest, notifyUser, runDigests } from "./notify";
 import {
   allTrackingOrigins,
+  MAX_EVENTS_PER_MESSAGE,
   corsHeaders,
   country,
   DAY_MS,
@@ -472,12 +473,15 @@ async function logOpen(env: Env, req: Request, id: string, now: number): Promise
   // An individual copy that was sent without the on-send step: an outside open proves it went out.
   if (msg.state === "draft") await env.DB.prepare("UPDATE messages SET state = 'sent' WHERE id = ?1").bind(id).run();
   const c = classify(fp, now, msg.sent_at, num(env.AUTOMATED_WINDOW_SECONDS, 10) * 1000);
-  await env.DB.prepare(
+  // Capped per email: the pixel is public, so without a cap anyone holding one email could fill the database.
+  const ins = await env.DB.prepare(
     `INSERT INTO opens (message_id, opened_at, ip, user_agent, asn, as_org, country, classification, confidence, reason)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+     WHERE (SELECT COUNT(*) FROM opens WHERE message_id = ?1) < ?11`,
   )
-    .bind(id, now, fp.ip, fp.userAgent.slice(0, 512), fp.asn, fp.asOrg, country(req), c.classification, c.confidence, c.reason)
+    .bind(id, now, fp.ip, fp.userAgent.slice(0, 512), fp.asn, fp.asOrg, country(req), c.classification, c.confidence, c.reason, MAX_EVENTS_PER_MESSAGE)
     .run();
+  if (!ins.meta.changes) return;
   if (c.classification === "human" && !msg.alerted_open_at) {
     await alertFirstOpen(env, msg, { at: now, confidence: c.confidence, reason: c.reason, country: country(req), network: fp.asOrg });
   }
@@ -493,12 +497,14 @@ async function logClick(env: Env, req: Request, id: string, target: string, now:
   // Apple's mail privacy relay downloads images but never follows links, so a click that
   // looks like it is a scanner: for clicks there is no "uncertain".
   if (c.classification === "uncertain") c = { classification: "automated", confidence: "none", reason: c.reason };
-  await env.DB.prepare(
+  const ins = await env.DB.prepare(
     `INSERT INTO clicks (message_id, clicked_at, url, ip, user_agent, asn, as_org, country, classification, confidence, reason)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+     WHERE (SELECT COUNT(*) FROM clicks WHERE message_id = ?1) < ?12`,
   )
-    .bind(id, now, target.slice(0, 2048), fp.ip, fp.userAgent.slice(0, 512), fp.asn, fp.asOrg, country(req), c.classification, c.confidence, c.reason)
+    .bind(id, now, target.slice(0, 2048), fp.ip, fp.userAgent.slice(0, 512), fp.asn, fp.asOrg, country(req), c.classification, c.confidence, c.reason, MAX_EVENTS_PER_MESSAGE)
     .run();
+  if (!ins.meta.changes) return;
   if (c.classification === "human" && !msg.alerted_click_at) await alertFirstClick(env, msg, { at: now, url: target });
 }
 
@@ -569,7 +575,18 @@ export async function handleApi(req: Request, env: Env, ctx: ExecutionContext, u
     // Tell the client which origins carry its pixels (backend + any custom tracking domains).
     return json({ ...((await res.json()) as object), trackingOrigins: allTrackingOrigins(env, url.origin) });
   }
-  if (root === "users" && seg.length <= 3) return handleUsers(req, env, user, a, b);
+  // Apps (Claude) this person has connected: list them, disconnect one.
+  if (root === "me" && a === "connectors") {
+    if (seg.length === 2 && m === "GET") return json({ connectors: await listConnectors(env, user.id) });
+    if (seg.length === 3 && m === "DELETE") return (await revokeConnector(env, user.id, b)) ? json({ ok: true }) : json({ error: "not_found" }, 404);
+    return json({ error: "method_not_allowed" }, 405);
+  }
+  if (root === "users" && seg.length <= 3) {
+    const res = await handleUsers(req, env, user, a, b);
+    // Removing a person, or replacing their key, also disconnects the apps they connected.
+    if (res.ok && a && ((m === "DELETE" && !b) || (m === "POST" && b === "rotate-key"))) await revokeAllConnectors(env, a);
+    return res;
+  }
 
   if (root === "messages") {
     if (seg.length === 1 && m === "POST") return registerMessage(req, env, user, url, now);

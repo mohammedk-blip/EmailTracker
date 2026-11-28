@@ -36,7 +36,10 @@ function consent(s: TrackerSettings, me: Account, pending: PendingConnection) {
     err.textContent = "";
     try {
       const r = await connectorApprove(s, req, approve);
-      window.location.replace(r.redirectTo);
+      const to = new URL(r.redirectTo);
+      const loopback = to.protocol === "http:" && (to.hostname === "localhost" || to.hostname === "127.0.0.1");
+      if (to.protocol !== "https:" && !loopback) throw new Error("The tracker returned an unexpected address.");
+      window.location.replace(to.toString());
     } catch (e) {
       allow.disabled = cancel.disabled = false;
       err.textContent = e instanceof ApiError && e.status === 404 ? "This request has expired. Start again from Claude." : message(e);
@@ -44,8 +47,15 @@ function consent(s: TrackerSettings, me: Account, pending: PendingConnection) {
   };
   allow.onclick = () => decide(true);
   cancel.onclick = () => decide(false);
+  const local = pending.redirectHost === "an app on this computer";
   show(
-    el("p", {}, el("strong", {}, pending.clientName), " wants to connect to your Email Tracker account ", el("strong", {}, me.email ?? me.name), "."),
+    el("p", {}, "An app calling itself ", el("strong", {}, pending.clientName), " wants to connect to your Email Tracker account ", el("strong", {}, me.email ?? me.name), "."),
+    el("div", { className: "card" }, "After you choose, you will be sent to:", el("div", { className: "dest" }, local ? "An app on this computer" : pending.redirectHost)),
+    el(
+      "p",
+      { className: "warn" },
+      "Only continue if you yourself just started adding this connector in Claude. If someone sent you a link to this page, press Cancel.",
+    ),
     el(
       "div",
       { className: "card" },
@@ -58,8 +68,7 @@ function consent(s: TrackerSettings, me: Account, pending: PendingConnection) {
         el("li", {}, "Register emails it sends for you and swap their links for tracked links"),
       ),
     ),
-    el("p", { className: "muted" }, "It cannot read your mailbox, send email through the tracker, change your settings or see other people's emails."),
-    el("p", { className: "muted" }, `After you choose, you will be sent back to ${pending.redirectHost}.`),
+    el("p", { className: "muted" }, "It cannot read your mailbox, send email through the tracker, change your settings or see other people's emails. You can disconnect it at any time in Email Tracker > Settings > Connected apps."),
     el("div", { className: "row" }, allow, cancel),
     err,
   );

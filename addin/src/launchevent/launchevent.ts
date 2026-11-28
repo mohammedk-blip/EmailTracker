@@ -23,8 +23,7 @@ import {
   trace,
   setSession,
   SESSION_ID,
-  SESSION_TRACK,
-} from "../shared/mailbox";
+  SESSION_TRACK, resetTrace } from "../shared/mailbox";
 
 const NOTICE = "trackerNotice";
 /** sessionData marker: this draft has a never-track recipient, so it carries no pixel. */
@@ -60,6 +59,7 @@ function clientInfo(): Record<string, unknown> {
 /** Desktop + web (Mailbox 1.12): runs when the user clicks Send. */
 async function onMessageSendHandler(event: Office.AddinCommands.Event) {
   const started = Date.now();
+  resetTrace();
   mark("onMessageSend start");
   let finished = false;
   let outcome = "unknown";
@@ -120,7 +120,7 @@ async function startMobileTracking(
   });
   if (reg.tracked === false) {
     // A recipient is on the never-track list: keep the signature, add no pixel.
-    mark(`never-track: ${(reg.matched ?? []).join(", ")}`);
+    mark(`never-track: ${(reg.matched ?? []).length} recipient(s) matched`);
     await setSignature(item, pickSignature(s, from, reg.signature));
     await setSession(item, SESSION_ID, BLOCKED).catch(() => undefined);
     return BLOCKED;
@@ -163,6 +163,7 @@ async function runMobileHandler(
   work: (s: TrackerSettings, item: Office.MessageCompose) => Promise<string>,
 ) {
   if (MOBILE_DISABLED) return event.completed();
+  resetTrace();
   mark(`${handler} start`);
   const s = loadSettings();
   sendDiagnostics(s, { handler, stage: "start", trace, client: clientInfo() });
@@ -195,7 +196,7 @@ function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
 function onMessageRecipientsChangedHandler(event: Office.AddinCommands.Event) {
   return runMobileHandler(event, "onMessageRecipientsChanged", async (s, item) => {
     const [recipients, subject] = await Promise.all([getAllRecipients(item), getSubject(item)]);
-    mark(`recipients=${JSON.stringify(recipients)} subject=${JSON.stringify(subject)}`);
+    mark(`recipients=${recipients.length} subject=${subject ? "set" : "empty"}`);
     const id = trackedId(await getSession(item, SESSION_ID));
     if (!id) {
       // Not tracked yet (no compose event fired, e.g. All accounts inbox) or previously blocked

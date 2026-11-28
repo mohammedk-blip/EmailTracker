@@ -7,8 +7,13 @@ type Compose = Office.MessageCompose;
 
 /** Steps reached by the current handler, reported to the backend for diagnosis. */
 export const trace: string[] = [];
-const T0 = Date.now();
+let T0 = Date.now();
 export const mark = (step: string) => trace.push(`${Date.now() - T0}ms ${step}`);
+/** Starts a fresh trace, so one email's steps never ride along with the next report. */
+export function resetTrace(): void {
+  trace.length = 0;
+  T0 = Date.now();
+}
 
 /**
  * Wraps a callback-style Office.js call. Some Outlook clients occasionally never

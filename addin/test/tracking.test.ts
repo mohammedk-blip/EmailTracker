@@ -20,12 +20,12 @@ describe("generateTrackingId", () => {
 
 describe("appendPixel / stripTrackingPixels", () => {
   it("inserts before </body>", () => {
-    const out = appendPixel("<html><body><p>Hi</p></body></html>", `${API}/o/abc.gif`);
-    expect(out).toMatch(/<p>Hi<\/p><img src="https:\/\/tracker\.example\.workers\.dev\/o\/abc\.gif"[^>]*><\/body>/);
+    const out = appendPixel("<html><body><p>Hi</p></body></html>", `${API}/o/abcdefghij0123456789.gif`);
+    expect(out).toMatch(/<p>Hi<\/p><img src="https:\/\/tracker\.example\.workers\.dev\/o\/abcdefghij0123456789\.gif"[^>]*><\/body>/);
   });
 
   it("appends at the end when there is no body tag", () => {
-    expect(appendPixel("<p>Hi</p>", `${API}/o/abc.gif`)).toMatch(/^<p>Hi<\/p><img /);
+    expect(appendPixel("<p>Hi</p>", `${API}/o/abcdefghij0123456789.gif`)).toMatch(/^<p>Hi<\/p><img /);
   });
 
   it("removes pixels quoted from earlier tracked mail, but nothing else", () => {

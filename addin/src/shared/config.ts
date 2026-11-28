@@ -91,3 +91,18 @@ export function ownOrigins(s: TrackerSettings, extra: string[] = []): string[] {
   const all = [apiOrigin(s), ...(s.trackingOrigins ?? []), ...extra].map((o) => o.replace(/\/+$/, "")).filter(Boolean);
   return all.filter((o, i) => all.indexOf(o) === i);
 }
+
+/**
+ * The tracker address must be https (plain http only for a tracker on this computer, for
+ * development): the sign-in token is sent to it with every request.
+ */
+export function validApiUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.username || u.password) return false;
+    if (u.protocol === "https:") return true;
+    return u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1");
+  } catch {
+    return false;
+  }
+}

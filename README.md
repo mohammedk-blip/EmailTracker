@@ -357,3 +357,27 @@ emails. A connector token opens `/mcp` only; it is not accepted by the rest of t
 to `/authorize`, the tracker parks the request for ten minutes and shows `connect.html` on the
 add-in's site, and only when the signed-in person presses Allow does Claude get a token, bound to
 that one tracker user. Tokens and registered clients are kept in the `OAUTH_KV` store as hashes.
+
+## Security notes
+
+A full review was done on 2026-11-28 (three independent readers, findings verified against the code). What was fixed, and what to know:
+
+- **Joining by invitation.** When an admin adds a person with an email address, that address is kept as an invitation that only the admin route can set. A first Microsoft sign-in is matched against invitations only, never against the email a person can edit on their own account, and an invitation is used once.
+- **Connector clients.** Only Claude's callback addresses (`https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`) and apps on the person's own computer (`http://localhost`, `http://127.0.0.1`) can register or start a connection. The approval page shows where the browser will be sent and warns against approving a link someone else sent.
+- **Connected apps.** Settings > Connected apps lists every app a person has allowed and disconnects one at once. Removing a person or replacing their key disconnects their apps and ends their Microsoft sign-ins.
+- **What Claude is given.** Tool results never include a recipient's IP address or browser description. Subjects, addresses, link targets and network names are stripped of control characters, length-limited, and labelled as third-party data that must not be followed as instructions.
+- **Diagnostics.** Reports carry counts, never recipients or subjects; every email address and every deal or signature path is redacted before sending, and each handler starts a fresh trace. Reports sent before this fix are purged after the usual seven days.
+- **Backend URL.** Must be https (http only for a tracker on the same computer). Changing it clears the saved key or sign-in instead of sending it to the new address. The tracking image address returned by the tracker is validated before it is put into an email.
+- **Tracking events.** At most 500 opens and 500 clicks are stored per email; further hits still get the image or the redirect but are not recorded.
+- **Sign-in tokens.** A Microsoft sign-in token older than ten minutes, or one that is an access token, is refused. Unknown signing keys trigger at most one refresh from Microsoft every five minutes.
+- **Browser protections.** The dashboard, the approval page and the sign-in return page cannot be embedded by other sites.
+
+Known and accepted, or still open:
+
+- An admin can read a member's data by issuing them a new key. There is no audit trail.
+- Sign-ins last while in use (180 days idle). A person disabled at Microsoft keeps tracker access until an admin removes them in Settings > Team.
+- No rate limiting on the public endpoints (`/o/`, `/l/`, `/auth/*`, `/register`, `/authorize`). Add Cloudflare rate-limiting rules if abuse appears.
+- No Content-Security-Policy yet; it needs testing against Outlook, Office.js and Microsoft sign-in before it can be enforced.
+- The key or sign-in for a mailbox is stored in that mailbox's Outlook roaming settings, so anyone with full access to the mailbox can read it.
+- `secrets.local.txt` and `backup-*.sql` live in the project folder (ignored by git). Keep them out of anything that uploads the folder.
+- This repository is public and names the tenants, domains, account ids and test addresses used.
