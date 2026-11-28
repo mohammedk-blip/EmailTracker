@@ -81,7 +81,7 @@ function DealView({ settings, tag, onBack }: { settings: TrackerSettings; tag: s
       {data && (
         <>
           <Text size={200} className={common.meta}>
-            {data.totals.messages} emails · {data.totals.opened} opened · {data.totals.clicked} clicked
+            {data.totals.messages} {data.totals.messages === 1 ? "email" : "emails"} · {data.totals.opened} opened · {data.totals.clicked} clicked
           </Text>
           <div>
             <SectionHeading tip="Who to follow up with first. It is a guide for prioritising, not a measurement.">Recipients by engagement</SectionHeading>
@@ -126,7 +126,7 @@ const DealsPanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => {
         <button key={d.tag} type="button" className={styles.deal} onClick={() => setOpen(d.tag)}>
           <Text weight="semibold">{d.tag}</Text>
           <span className={common.meta}>
-            {d.messages} emails · {d.opened} opened · {d.clicked} clicked · last sent {fmt(d.lastSentAt)}
+            {d.messages} {d.messages === 1 ? "email" : "emails"} · {d.opened} opened · {d.clicked} clicked · last sent {fmt(d.lastSentAt)}
           </span>
         </button>
       ))}

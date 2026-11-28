@@ -254,7 +254,7 @@ export function MessageDetails({
       )}
       {m.summary.ignoredSenderOpens > 0 && (
         <Text size={200} block className={styles.muted}>
-          {m.summary.ignoredSenderOpens} open(s) from your own devices ignored.
+          {m.summary.ignoredSenderOpens} {m.summary.ignoredSenderOpens === 1 ? "open" : "opens"} from your own devices ignored.
           <Info tip="When you look at your own sent email, it loads the tracking image too. Anything from your own network or devices is left out, so it does not look like the recipient opened it." />
         </Text>
       )}

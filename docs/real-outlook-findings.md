@@ -179,3 +179,15 @@ Small things noticed:
 Screenshots: `08-this-email-tab-sent-cowork.jpg`, `09-this-email-tab-received-not-tracked.jpg`.
 
 ## 4. Click from another network — not run yet
+
+## Redesign check (B6), 2026-11-28
+
+Live dashboard with the owner's real data, built-in browser: Emails, Deals, Digest and Settings tabs look as designed at desktop and phone width; Cormorant Garamond and Inter load from Google Fonts; tooltips appear on hover; no sideways scrolling at 375px. Pane in Outlook on the web (Granada mailbox, Sent Items, `Cowork NEW-GF 22:06`): same look, the "Individual copies" card and the tracking card render correctly.
+
+Found and fixed (deployed, smoke test 15/15):
+
+- The dashboard stayed light on a device set to dark. It now follows the device setting. The pane inside Outlook follows Outlook's theme only; Outlook on the web does not report one, so the pane is light there.
+- In the pane (about 400px wide here) the fifth tab, Settings, was cut off. Tabs now wrap onto a second row.
+- "1 emails" on the Deals tab and "4 open(s)" in the email card now read "1 email" and "4 opens".
+
+Left in place: a test "Individual copies" card ("Local test individual 06:23", 2 copies) is still stored in this browser for the Granada mailbox. "Remove copies" clears it.

@@ -21,7 +21,8 @@ const useStyles = makeStyles({
   title: { fontFamily: HEADING_FONT, fontSize: "26px", lineHeight: "30px", fontWeight: 600, margin: "0 0 2px", color: tokens.colorNeutralForeground1 },
   rule: { height: "2px", width: "36px", backgroundColor: tokens.colorBrandBackground, margin: "6px 0 8px", border: "none" },
   sub: { color: tokens.colorNeutralForeground3, display: "block" },
-  tabs: { overflowX: "auto" },
+  // Outlook's pane can be as narrow as 320px: let the tabs wrap onto a second row rather than hide one.
+  tabs: { display: "flex", flexWrap: "wrap", rowGap: "2px" },
   body: { marginTop: "12px" },
 });
 
@@ -123,8 +124,8 @@ const App: React.FC = () => {
           : "See who opened and clicked the emails you send. Bookmark this page or add it to your phone's home screen."}
       </Text>
       <hr className={styles.rule} />
-      <div className={styles.tabs}>
-        <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as TabId)} size="small">
+      <div>
+        <TabList className={styles.tabs} selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as TabId)} size="small">
           {outlook && item && (
             <Tip tip={compose ? "Tracking choices for the email you are writing." : "Tracking status of the email you have open."}>
               <Tab value="email">This email</Tab>
