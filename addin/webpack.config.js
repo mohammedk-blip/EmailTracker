@@ -33,6 +33,8 @@ module.exports = async (env, options) => {
       launchevent: "./src/launchevent/launchevent.ts",
       // The page Microsoft's sign-in pop-up returns to (dashboard only).
       authRedirect: "./src/auth/redirect.ts",
+      // Approval page for the Claude connector.
+      connect: "./src/connect/connect.ts",
     },
     output: {
       clean: true,
@@ -85,6 +87,11 @@ module.exports = async (env, options) => {
         filename: "auth-redirect.html",
         template: "./src/auth/redirect.html",
         chunks: ["authRedirect"],
+      }),
+      new HtmlWebpackPlugin({
+        filename: "connect.html",
+        template: "./src/connect/connect.html",
+        chunks: ["polyfill", "connect"],
       }),
       new CopyWebpackPlugin({
         patterns: [

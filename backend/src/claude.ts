@@ -1,0 +1,284 @@
+import type { User } from "./auth";
+import { extractLinks, rewriteLinks } from "./links";
+import { allTrackingOrigins, DAY_MS, ID_RE, type Env } from "./util";
+
+/**
+ * The tools Claude gets through the Email Tracker connector (served at /mcp).
+ *
+ * Emails Claude sends through a mail connector cannot carry a tracking image (mail connectors
+ * strip images), so `prepare_tracked_email` registers the email and swaps its links for tracked
+ * ones: link clicks are recorded, opens are not. Everything runs as the signed-in tracker user and
+ * goes through the same API the add-in uses, so the never-track list and per-user separation apply.
+ */
+
+/** How many emails one person can prepare through Claude in 24 hours. */
+export const CLAUDE_DAILY_CAP = 200;
+const MAX_BODY = 500_000;
+
+export type ApiCall = (method: string, path: string, body?: unknown) => Promise<{ status: number; data: any }>;
+
+interface Tool {
+  name: string;
+  title: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  annotations: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+}
+
+const str = (description: string, extra: Record<string, unknown> = {}) => ({ type: "string", description, ...extra });
+
+export const TOOLS: Tool[] = [
+  {
+    name: "prepare_tracked_email",
+    title: "Prepare a tracked email",
+    description:
+      "Call this immediately BEFORE sending an email on the user's behalf through their mail connector, when the user wants it tracked. " +
+      "It records the email in the user's Email Tracker and returns `html_body` with every link swapped for a tracked link. " +
+      "Send exactly the returned `html_body` (as HTML) instead of your original body. Link clicks will then show up in Email Tracker. " +
+      "Opens cannot be detected for emails sent this way, because mail connectors remove tracking images: say so if the user asks about opens. " +
+      "If the result has `tracked: false`, a recipient is on the user's never-track list: send your ORIGINAL body unchanged and tell the user it was not tracked. " +
+      "If the email ends up not being sent, call cancel_tracked_email with the returned tracking_id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        subject: str("Subject line of the email."),
+        to: { type: "array", items: { type: "string" }, description: "All recipient email addresses (to, cc and bcc together)." },
+        html_body: str("The email body as HTML. Links must be <a href=\"https://...\"> elements to be tracked."),
+        from: str("The user's own address the email is sent from, if known."),
+        deal: str("Optional deal or campaign name to file this email under in Email Tracker."),
+      },
+      required: ["subject", "to", "html_body"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "cancel_tracked_email",
+    title: "Cancel a prepared email",
+    description: "Removes an email that was prepared with prepare_tracked_email but was not sent after all. Only works for emails prepared through Claude.",
+    inputSchema: { type: "object", properties: { tracking_id: str("The tracking_id returned by prepare_tracked_email.") }, required: ["tracking_id"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "list_tracked_emails",
+    title: "List tracked emails",
+    description:
+      "Lists the user's tracked emails, newest first, with each one's status (clicked, opened, possibly_opened, automated_only, not_opened), recipients and counts. " +
+      "Optionally filter by deal name or by words in the subject or recipient.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        deal: str("Only emails filed under this deal."),
+        search: str("Only emails whose subject or recipients contain this text (case-insensitive)."),
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "How many to return (default 25)." },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "get_email_status",
+    title: "Get one email's tracking detail",
+    description:
+      "Full tracking detail for one email: every open and click with time, confidence that a real person did it (not a scanner), the reason, country and network. " +
+      "Use list_tracked_emails first to find the tracking_id.",
+    inputSchema: { type: "object", properties: { tracking_id: str("The email's tracking id.") }, required: ["tracking_id"], additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "deal_summary",
+    title: "Summarise deals",
+    description:
+      "Without `deal`: lists the user's deals with email, open and click counts. With `deal`: that deal's emails and its recipients ranked by engagement (hot, warm, cold) with scores.",
+    inputSchema: { type: "object", properties: { deal: str("Deal name, exactly as listed.") }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "follow_ups",
+    title: "What happened and who needs a follow-up",
+    description:
+      "The user's digest for the last N hours (default 24, up to 336): how many tracked emails were sent, which were opened or clicked, and which have had no response and need a follow-up.",
+    inputSchema: { type: "object", properties: { hours: { type: "integer", minimum: 1, maximum: 336, description: "Look-back window in hours." } }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+];
+
+export class ToolError extends Error {}
+
+const text = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+const need = (ok: boolean, msg: string) => {
+  if (!ok) throw new ToolError(msg);
+};
+
+function brief(m: any) {
+  return {
+    tracking_id: m.id,
+    subject: m.subject,
+    recipients: m.recipients,
+    sent_at: new Date(m.sentAt).toISOString(),
+    status: m.status,
+    confidence: m.confidence,
+    deal: m.tag ?? null,
+    sent_by: m.source === "claude" ? "claude" : "user",
+    opens_by_people: m.summary?.humanOpens ?? 0,
+    clicks_by_people: m.summary?.humanClicks ?? 0,
+    opens_tracked: m.source !== "claude",
+  };
+}
+
+/** Runs one tool for a user. Returns the text Claude sees. Throws ToolError for problems Claude should read. */
+export async function callTool(env: Env, user: User, origin: string, api: ApiCall, name: string, raw: unknown, now = Date.now()): Promise<string> {
+  const a = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+
+  if (name === "prepare_tracked_email") {
+    need(typeof a.subject === "string" && typeof a.html_body === "string" && Array.isArray(a.to), "subject, to and html_body are required.");
+    const html = a.html_body as string;
+    need(html.length <= MAX_BODY, "html_body is too large.");
+    const to = (a.to as unknown[]).filter((x): x is string => typeof x === "string" && x.includes("@"));
+    need(to.length > 0, "Give at least one recipient email address in `to`.");
+    const used = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE user_id = ?1 AND source = 'claude' AND created_at > ?2")
+      .bind(user.id, now - DAY_MS)
+      .first<{ n: number }>();
+    need((used?.n ?? 0) < CLAUDE_DAILY_CAP, `Daily limit reached: ${CLAUDE_DAILY_CAP} emails prepared through Claude in the last 24 hours. Send without tracking or try later.`);
+
+    const links = extractLinks(html, allTrackingOrigins(env, origin));
+    const r = await api("POST", "/messages", {
+      subject: a.subject,
+      recipients: to,
+      sender: typeof a.from === "string" ? a.from : undefined,
+      source: "claude",
+      links,
+      tag: typeof a.deal === "string" && a.deal.trim() ? a.deal : undefined,
+    });
+    need(r.status === 200 || r.status === 201, `Email Tracker refused the email (${r.data?.error ?? r.status}).`);
+    if (r.data.tracked === false) {
+      return text({
+        tracked: false,
+        reason: "A recipient is on the user's never-track list.",
+        matched_recipients: r.data.matched,
+        instruction: "Send your original body unchanged and tell the user this email is not tracked.",
+      });
+    }
+    const tracked = r.data.trackedLinks as Record<string, string>;
+    return text({
+      tracked: true,
+      tracking_id: r.data.id,
+      links_tracked: Object.keys(tracked).length,
+      opens_tracked: false,
+      html_body: rewriteLinks(html, tracked),
+      instruction:
+        "Send exactly this html_body as an HTML email now. Clicks on its links will be recorded; opens cannot be detected for emails sent through a mail connector. If you do not send it, call cancel_tracked_email.",
+    });
+  }
+
+  if (name === "cancel_tracked_email") {
+    need(typeof a.tracking_id === "string" && ID_RE.test(a.tracking_id), "tracking_id is required.");
+    const row = await env.DB.prepare("SELECT source FROM messages WHERE id = ?1 AND user_id = ?2").bind(a.tracking_id, user.id).first<{ source: string }>();
+    need(!!row, "No such email in this account.");
+    need(row!.source === "claude", "Only emails prepared through Claude can be cancelled here. The user can delete others in Email Tracker.");
+    const r = await api("DELETE", `/messages/${a.tracking_id}`);
+    need(r.status === 200, "Could not cancel it.");
+    return text({ cancelled: true });
+  }
+
+  if (name === "list_tracked_emails") {
+    const limit = Math.min(Math.max(Number.isInteger(a.limit) ? (a.limit as number) : 25, 1), 100);
+    const q = new URLSearchParams({ limit: "200" });
+    if (typeof a.deal === "string" && a.deal.trim()) q.set("tag", a.deal.trim());
+    const r = await api("GET", `/messages?${q}`);
+    need(r.status === 200, "Could not read the emails.");
+    let list = r.data.messages as any[];
+    if (typeof a.search === "string" && a.search.trim()) {
+      const s = a.search.trim().toLowerCase();
+      list = list.filter((m) => String(m.subject).toLowerCase().includes(s) || (m.recipients as string[]).some((x) => x.toLowerCase().includes(s)));
+    }
+    return text({ count: list.length, emails: list.slice(0, limit).map(brief) });
+  }
+
+  if (name === "get_email_status") {
+    need(typeof a.tracking_id === "string" && ID_RE.test(a.tracking_id), "tracking_id is required.");
+    const r = await api("GET", `/messages/${a.tracking_id}`);
+    need(r.status === 200, "No such email in this account.");
+    const m = r.data;
+    const ev = (e: any) => ({
+      at: new Date(e.at).toISOString(),
+      who: e.classification === "human" ? "person" : e.classification === "uncertain" ? "possibly a person" : "automated scanner",
+      confidence: e.confidence,
+      reason: e.reason,
+      country: e.country,
+      network: e.network,
+      ...(e.url ? { link: e.url } : {}),
+    });
+    return text({ ...brief(m), own_device_opens_ignored: m.summary?.ignoredSenderOpens ?? 0, opens: (m.opens ?? []).map(ev), clicks: (m.clicks ?? []).map(ev) });
+  }
+
+  if (name === "deal_summary") {
+    const deal = typeof a.deal === "string" ? a.deal.trim() : "";
+    const r = await api("GET", deal ? `/deals/${encodeURIComponent(deal)}` : "/deals");
+    need(r.status === 200, deal ? "No such deal." : "Could not read the deals.");
+    return text(r.data);
+  }
+
+  if (name === "follow_ups") {
+    const hours = Number.isInteger(a.hours) ? (a.hours as number) : 24;
+    const r = await api("GET", `/digest?hours=${hours}`);
+    need(r.status === 200, "Could not read the digest.");
+    const d = r.data;
+    return text({
+      hours,
+      sent: d.sent,
+      counts: d.counts,
+      clicked: (d.clicked ?? []).map(brief),
+      opened: (d.opened ?? []).map(brief),
+      needs_follow_up: (d.needsFollowUp ?? []).map(brief),
+    });
+  }
+
+  throw new ToolError(`Unknown tool: ${name}`);
+}
+
+// ---------------------------------------------------------------- MCP over HTTP (stateless JSON-RPC)
+
+export const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+const rpc = (id: unknown, result: unknown) => ({ jsonrpc: "2.0", id, result });
+const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+
+/** Handles one JSON-RPC message. Returns null for notifications (no reply). */
+export async function handleRpc(env: Env, user: User, origin: string, api: ApiCall, msg: any, now = Date.now()): Promise<object | null> {
+  if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return rpcError(msg?.id, -32600, "Invalid request");
+  const isNotification = msg.id === undefined || msg.id === null;
+  if (isNotification) return null; // notifications/initialized, notifications/cancelled, ...
+  switch (msg.method) {
+    case "initialize": {
+      const asked = msg.params?.protocolVersion;
+      return rpc(msg.id, {
+        protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "email-tracker", title: "Email Tracker", version: "1.0.0" },
+        instructions:
+          "Email Tracker shows who clicked and opened the user's emails. Before sending an email the user wants tracked, call prepare_tracked_email and send the html_body it returns. " +
+          "Emails sent through a mail connector record link clicks only; emails the user sends from Outlook record opens too. " +
+          "Statuses distinguish real people from automated scanners: report the confidence, and never present an automated or low-confidence open as proof someone read an email.",
+      });
+    }
+    case "ping":
+      return rpc(msg.id, {});
+    case "tools/list":
+      return rpc(msg.id, { tools: TOOLS });
+    case "tools/call": {
+      const name = msg.params?.name;
+      if (typeof name !== "string" || !TOOLS.some((t) => t.name === name)) return rpcError(msg.id, -32602, `Unknown tool: ${String(name)}`);
+      try {
+        const out = await callTool(env, user, origin, api, name, msg.params?.arguments, now);
+        return rpc(msg.id, { content: [{ type: "text", text: out }], isError: false });
+      } catch (e) {
+        if (e instanceof ToolError) return rpc(msg.id, { content: [{ type: "text", text: e.message }], isError: true });
+        console.error("tool failed", name, e);
+        return rpc(msg.id, { content: [{ type: "text", text: "Email Tracker had an internal error." }], isError: true });
+      }
+    }
+    default:
+      return rpcError(msg.id, -32601, `Method not found: ${msg.method}`);
+  }
+}

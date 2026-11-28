@@ -312,3 +312,48 @@ until `MS_CLIENT_ID` is set on the backend; keys keep working either way.
    organisation signs in. The app asks only for sign-in (`openid`, `profile`).
 
 No client secret is needed and none should be created.
+
+## Claude connector
+
+Lets Claude work with your Email Tracker: ask who opened or clicked, summarise a deal, list who
+needs a follow-up, and track link clicks on emails Claude sends for you. Off unless
+`MCP_RESOURCE_URL`, `CONNECT_PAGE_URL` and the `OAUTH_KV` binding are set on the backend. It needs
+"Sign in with Microsoft" (above) or a key.
+
+**Add it to Claude**
+
+- claude.ai or the desktop app: Customize > Connectors > Add custom connector. Name `Email Tracker`,
+  URL `https://<backend host>/mcp` (exactly, including `/mcp`). Claude opens the tracker's approval
+  page: sign in if asked, check the account named on the page, press **Allow**.
+- Claude Code: `claude mcp add --transport http email-tracker https://<backend host>/mcp`, then
+  `/mcp` in a session to sign in.
+
+**What Claude can and cannot do**
+
+| Tool | What it does |
+|---|---|
+| `prepare_tracked_email` | Registers an email Claude is about to send and returns the body with links swapped for tracked links |
+| `cancel_tracked_email` | Removes a prepared email that was not sent (Claude-prepared ones only) |
+| `list_tracked_emails`, `get_email_status` | Your tracked emails and each one's opens and clicks |
+| `deal_summary`, `follow_ups` | Deals with ranked recipients; the digest and who needs a follow-up |
+
+It cannot read your mailbox, send email through the tracker, change settings or see other people's
+emails. A connector token opens `/mcp` only; it is not accepted by the rest of the API.
+
+**Limits to know**
+
+- **Emails Claude sends directly record link clicks, not opens.** Mail connectors remove images, and
+  opens need the tracking image. Such emails show "Sent by Claude · clicks only" and "No clicks yet"
+  instead of "Not opened". An email Claude drafts and you send from Outlook on a computer is tracked
+  in full by the add-in.
+- A click in the first seconds after sending is treated as a scanner, as for every email.
+- The never-track list applies: Claude is told to send the original, untracked.
+- At most 200 emails a day per person can be prepared through Claude.
+- If Claude prepares an email and then does not send it, it stays listed until cancelled or deleted.
+- Access lasts while the connector is used; unused for 60 days it must be approved again. Removing
+  a person from the team cuts their connector off at once.
+
+**How the sign-in works** (`backend/src/connector.ts`): Claude registers itself, sends the browser
+to `/authorize`, the tracker parks the request for ten minutes and shows `connect.html` on the
+add-in's site, and only when the signed-in person presses Allow does Claude get a token, bound to
+that one tracker user. Tokens and registered clients are kept in the `OAUTH_KV` store as hashes.

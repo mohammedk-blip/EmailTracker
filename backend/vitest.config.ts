@@ -20,6 +20,8 @@ export default defineConfig(async () => {
             MS_CLIENT_ID: "11111111-2222-4333-8444-555555555555",
             ALLOWED_DOMAINS: "firm.test, fund.test",
             MS_ALLOWED_TENANTS: "",
+            MCP_RESOURCE_URL: "https://track.test/mcp",
+            CONNECT_PAGE_URL: "https://addin.test/connect.html",
             TEST_MIGRATIONS: migrations,
           },
         },

@@ -1,5 +1,7 @@
 import { authenticate, handleMe, handleSignOut, handleUsers, neverTrackMatches, type User } from "./auth";
 import { handleAuthConfig, handleMicrosoftSignIn } from "./microsoft";
+import type { ApiCall } from "./claude";
+import { connectorApproval, connectorAuthorize, connectorProvider, makeMcpHandler } from "./connector";
 import { classify, type RequestFingerprint } from "./classify";
 import { scoreRecipients } from "./engagement";
 import { loadMessages, VISIBLE } from "./messages";
@@ -161,6 +163,8 @@ async function deleteMessage(env: Env, userId: string, id: string): Promise<bool
   return true;
 }
 
+const mcpHandler = makeMcpHandler((env, ctx, user, origin) => apiFor(env, ctx, user, origin));
+
 // ---------------------------------------------------------------- messages
 
 async function registerMessage(req: Request, env: Env, user: User, url: URL, now: number): Promise<Response> {
@@ -172,7 +176,7 @@ async function registerMessage(req: Request, env: Env, user: User, url: URL, now
   if (!recipients) return json({ error: "invalid_recipients" }, 400);
   const sentAt = parseSentAt(body.sentAt, now);
   if (sentAt === null) return json({ error: "invalid_sentAt" }, 400);
-  const source = ["onsend", "manual", "mobile-compose", "individual"].includes(body.source ?? "") ? body.source! : "onsend";
+  const source = ["onsend", "manual", "mobile-compose", "individual", "claude"].includes(body.source ?? "") ? body.source! : "onsend";
   const tag = cleanTag(body.tag);
   const sender = typeof body.sender === "string" ? body.sender.slice(0, 320) : null;
 
@@ -534,7 +538,27 @@ export async function purgeOld(env: Env, now = Date.now()): Promise<void> {
 
 // ---------------------------------------------------------------- authenticated API
 
-async function handleApi(req: Request, env: Env, ctx: ExecutionContext, user: User, url: URL, now: number): Promise<Response> {
+/** Lets the Claude connector call the same API the add-in uses, as a given user, without HTTP. */
+export function apiFor(env: Env, ctx: ExecutionContext, user: User, origin: string, now = Date.now()): ApiCall {
+  return async (method, path, body) => {
+    const url = new URL(origin + path);
+    const req = new Request(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const res = await handleApi(req, env, ctx, user, url, now);
+    let data: unknown = null;
+    try {
+      data = await res.json();
+    } catch {
+      /* no body */
+    }
+    return { status: res.status, data };
+  };
+}
+
+export async function handleApi(req: Request, env: Env, ctx: ExecutionContext, user: User, url: URL, now: number): Promise<Response> {
   const seg = url.pathname.split("/").filter(Boolean);
   const [root, a, b] = seg;
   const m = req.method;
@@ -594,7 +618,7 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext, user: Us
 
 const API_ROOTS = new Set(["me", "users", "messages", "deals", "digest", "signatures", "push", "diag"]);
 
-export default {
+const tracker = {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -618,13 +642,17 @@ export default {
     if (path === "/health") return json({ ok: true });
 
     // Sign-in: reachable without a key, from the add-in's origin only (CORS).
-    if (path === "/auth/config" || path === "/auth/microsoft" || path === "/auth/signout") {
+    // Claude connector: Claude sends the person's browser here; we park the request and show the approval page.
+    if (path === "/authorize" && req.method === "GET") return connectorAuthorize(req, env);
+
+    if (path === "/auth/config" || path === "/auth/microsoft" || path === "/auth/signout" || path === "/auth/connector") {
       const cors = corsHeaders(req, env);
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
       let res: Response;
       try {
         if (path === "/auth/config") res = req.method === "GET" ? handleAuthConfig(env) : json({ error: "method_not_allowed" }, 405);
         else if (path === "/auth/signout") res = req.method === "POST" ? await handleSignOut(req, env) : json({ error: "method_not_allowed" }, 405);
+        else if (path === "/auth/connector") res = await connectorApproval(req, env, req.method === "POST" ? await authenticate(req, env, ctx) : null);
         else res = await handleMicrosoftSignIn(req, env, await authenticate(req, env, ctx), now);
       } catch (e) {
         console.error("auth error", e);
@@ -666,4 +694,13 @@ export default {
     ctx.waitUntil(runDigests(env).catch((e) => console.error("digest failed", e)));
     if (event.cron.startsWith("17 3")) ctx.waitUntil(purgeOld(env));
   },
+} satisfies ExportedHandler<Env>;
+
+// The Claude connector (/mcp and its sign-in handshake) wraps the tracker when it is configured.
+export default {
+  fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const provider = connectorProvider(env, mcpHandler, tracker);
+    return provider ? provider.fetch(req, env, ctx) : tracker.fetch(req, env, ctx);
+  },
+  scheduled: tracker.scheduled,
 } satisfies ExportedHandler<Env>;

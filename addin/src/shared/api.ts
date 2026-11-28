@@ -294,3 +294,14 @@ export const authConfig = (s: TrackerSettings) => open<{ microsoft: { clientId: 
 export const microsoftSignIn = (s: TrackerSettings, idToken: string, label: string) =>
   open<MicrosoftSignInResult>(s, "/auth/microsoft", send("POST", { idToken, label }));
 export const signOutSession = (s: TrackerSettings) => open<{ ok: true }>(s, "/auth/signout", send("POST"));
+
+// ---- Claude connector approval (connect.html)
+export interface PendingConnection {
+  clientName: string;
+  /** Host the person is sent back to after choosing (Claude's). */
+  redirectHost: string;
+}
+export const connectorPending = (s: TrackerSettings, req: string) =>
+  open<PendingConnection>({ ...s, apiKey: "" }, `/auth/connector?req=${encodeURIComponent(req)}`);
+export const connectorApprove = (s: TrackerSettings, req: string, approve: boolean) =>
+  open<{ redirectTo: string }>(s, "/auth/connector", send("POST", { req, approve }));
