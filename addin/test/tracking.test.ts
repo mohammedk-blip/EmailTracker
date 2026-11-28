@@ -4,6 +4,7 @@ import {
   extractLinks,
   generateTrackingId,
   rewriteLinks,
+  signatureToHtml,
   stripTrackingPixels,
 } from "../src/shared/tracking";
 
@@ -63,5 +64,17 @@ describe("extractLinks / rewriteLinks", () => {
     expect(out.match(/\/l\/id\?u=enc&amp;s=1/g)).toHaveLength(2);
     expect(out).toContain(`class="c" href='${API}/l/id?u=enc2&amp;s=2'`);
     expect(out).toContain('href="mailto:x@y.z"');
+  });
+});
+
+describe("signatureToHtml", () => {
+  it("turns plain lines into <br> and escapes HTML characters", () => {
+    expect(signatureToHtml("Mohammed Kamal\nManaging Partner, A & B\nTel: +1")).toBe(
+      "Mohammed Kamal<br>Managing Partner, A &amp; B<br>Tel: +1",
+    );
+  });
+  it("leaves real HTML alone and handles empty input", () => {
+    expect(signatureToHtml("<b>Mo</b><br>X")).toBe("<b>Mo</b><br>X");
+    expect(signatureToHtml("   ")).toBe("");
   });
 });

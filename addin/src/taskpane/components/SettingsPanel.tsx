@@ -71,8 +71,8 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
       />
       {s.trackOnMobile && (
         <Field
-          label="Mobile signature (HTML)"
-          hint="Outlook mobile replaces your signature with the tracker's, so put your own mobile signature here."
+          label="Mobile signature"
+          hint="Outlook mobile replaces your signature with the tracker's, so put your own mobile signature here. Type it line by line (or paste HTML)."
         >
           <Textarea value={s.mobileSignatureHtml} onChange={(_, d) => set("mobileSignatureHtml", d.value)} rows={3} />
         </Field>

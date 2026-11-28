@@ -7,7 +7,7 @@
  * and every other client loads it through commands.html. Keep it free of DOM
  * APIs and never let tracking failures block sending.
  */
-import { pixelTag, generateTrackingId } from "../shared/tracking";
+import { pixelTag, generateTrackingId, signatureToHtml } from "../shared/tracking";
 import { loadSettings } from "../shared/config";
 import { registerMessage, sendDiagnostics, updateMessage } from "../shared/api";
 import { applyTracking, shouldTrack } from "../shared/trackFlow";
@@ -111,7 +111,7 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
       } catch {
         mark("composeType threw");
       }
-      const sig = (s.mobileSignatureHtml || "") + pixelTag(reg.pixelUrl);
+      const sig = signatureToHtml(s.mobileSignatureHtml || "") + pixelTag(reg.pixelUrl);
       mark(`start body.setSignatureAsync (${sig.length} chars, custom signature ${s.mobileSignatureHtml ? "set" : "EMPTY"})`);
       await new Promise<void>((resolve, reject) =>
         item.body.setSignatureAsync(sig, { coercionType: Office.CoercionType.Html }, (r) => {

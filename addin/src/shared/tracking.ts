@@ -82,3 +82,14 @@ export function rewriteLinks(html: string, tracked: Record<string, string>): str
     return t ? `${prefix}${quote}${encodeAttr(t)}${quote}` : whole;
   });
 }
+
+/**
+ * The mobile signature setting accepts HTML, but people usually type plain lines.
+ * If it contains no HTML tags, escape it and turn line breaks into <br>.
+ */
+export function signatureToHtml(sig: string): string {
+  if (!sig.trim()) return "";
+  if (/<[a-z][^>]*>/i.test(sig)) return sig;
+  const esc = sig.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return esc.trim().split(/\r?\n/).join("<br>");
+}
