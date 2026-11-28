@@ -190,4 +190,4 @@ Found and fixed (deployed, smoke test 15/15):
 - In the pane (about 400px wide here) the fifth tab, Settings, was cut off. Tabs now wrap onto a second row.
 - "1 emails" on the Deals tab and "4 open(s)" in the email card now read "1 email" and "4 opens".
 
-Left in place: a test "Individual copies" card ("Local test individual 06:23", 2 copies) is still stored in this browser for the Granada mailbox. "Remove copies" clears it.
+A leftover test "Individual copies" card ("Local test individual 06:23") in this browser for the Granada mailbox was removed with "Remove copies" on the owner's say-so; the pane then showed only the tracking card.
