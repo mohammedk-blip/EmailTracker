@@ -199,3 +199,10 @@ Dashboard, built-in browser, owner signed in with a key: **Connect my Microsoft 
 Not yet tried: the Granada account (may need a Granada admin's approval the first time), the pane in Outlook on the web, Outlook for Mac, iPhone, and a brand-new person joining.
 
 Pane in Outlook on the web, Granada mailbox, same day: **Connect my Microsoft account** connected without a pop-up or an admin-approval prompt (nested app authentication works in Outlook on the web) and showed "mohammed@granadafunds.com is now connected to your account. This mailbox no longer needs the key." On the tracker: two identities (ElGwaily Kamal and Granada Funds organisations) on the one `owner` account, two sessions ("Dashboard", "Outlook · Mohammed@granadafunds.com"), still one user. Wording fixed afterwards: the "Signed in with Microsoft as ..." line named the account's first address (elgwailykamal.com) inside the Granada mailbox; it now names the mailbox.
+
+### More sign-in checks, 2026-11-28 (after the merge)
+
+- **ElGwaily Kamal mailbox, pane in Outlook on the web (Chrome):** Connect my Microsoft account took about 12 seconds on "Signing in…", no pop-up, then "mohammed@elgwailykamal.com is now connected to your account. This mailbox no longer needs the key."
+- **Outlook for Mac 16.115.2, Granada mailbox:** nothing was pressed there. The pane opened on a sent email with the new look, the "This email" tab showed the tracking card (A4 on Mac confirmed), and Settings > Connection read "Signed in with Microsoft as mohammed@granadafunds.com. This applies to this mailbox in every Outlook app." So the session roams from Outlook on the web to Outlook for Mac. The Email Tracker toolbar button is greyed until an email is selected; the first click right after selecting one did nothing, the second opened the pane.
+- **iPhone:** not checked. iPhone Mirroring showed "iPhone in Use"; the phone has to be locked first.
+- **A new person joining:** not checked for real. It needs someone other than the owner with an account on an allowed domain. Covered by automated tests only.
