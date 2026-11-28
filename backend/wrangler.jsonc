@@ -10,8 +10,7 @@
     {
       "binding": "DB",
       "database_name": "outlook-tracker",
-      // Replace with the id printed by `npx wrangler d1 create outlook-tracker`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "8d3b4d05-73b1-4fd5-a5f7-6e4de72d252a",
       "migrations_dir": "migrations"
     }
   ],
