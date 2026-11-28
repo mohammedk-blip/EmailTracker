@@ -1,14 +1,15 @@
-# Handoff: test the add-in in real Outlook on the owner's Mac
+# Handoff: test in real Outlook and continue development from the owner's Mac
 
 You are a Claude Code session running **locally on the owner's Mac**. The add-in and backend in this
-repo were built and deployed from a cloud session that cannot reach a real Outlook. Your job is to
-**observe what real Outlook does** in the cases below and write down exactly what you see. The owner is
-new to Claude Code and non-technical: explain each step in plain words and ask before anything unusual.
+repo were built and deployed from a cloud session that cannot reach a real Outlook. You can. Your job
+is to **observe what real Outlook does**, fix what is broken, and keep developing from here. The owner
+is new to Claude Code and non-technical: explain each step in plain words and ask before anything unusual.
 
 Read `README.md` first for what the product does. Everything is on the branch
-`claude/outlook-email-tracking-zmyvdn` (the `main` branch is nearly empty).
+`claude/outlook-email-tracking-zmyvdn` (the `main` branch is nearly empty), with an open draft pull
+request: https://github.com/mohammedk-blip/EmailTracker/pull/1. Keep committing to that branch.
 
-## What is already live (do not redeploy)
+## What is already live
 
 | Part | URL |
 |---|---|
@@ -20,14 +21,64 @@ The add-in is already installed in the owner's mailboxes (`mohammed@elgwailykama
 
 ## Rules
 
-- **Diagnose and report only.** Do not deploy, do not run `wrangler`, do not change the live backend,
-  and do not push commits unless the owner asks.
 - Only send email to the owner's own addresses: `mohammedk@gmail.com` and `contact@granadafunds.com`.
-- Never type, read out, copy or change the API key or backend URL in the add-in's Settings. If a
-  screen asks for a key, stop and ask the owner to paste it themselves.
-- The owner signs in to Microsoft and Google themselves, in a browser window they can see. Never ask
-  for passwords or codes in chat.
-- If something fails, do not retry more than once. Record what happened and move on.
+- Never type, read out, copy or change the API key or backend URL in the add-in's Settings, and never
+  print secrets in chat. If a screen asks for a key, ask the owner to paste it themselves.
+- The owner signs in to Microsoft, Google, GitHub and Cloudflare themselves, in windows they can see.
+  Never ask for passwords or codes in chat.
+- The live system is the owner's working tool. Before each deploy: run the tests below, say in one
+  sentence what will change, and get the owner's OK. Never run a database migration without first
+  exporting the database (see "Deploying").
+- Never commit `secrets.local.txt`, `backup-*.sql` or anything containing keys (they are in `.gitignore`).
+- Only one session should develop and deploy at a time. The cloud session that wrote this note has
+  stopped; if the owner goes back to it, pull its commits before continuing here.
+
+## One-time setup on the Mac (for development; not needed just to test)
+
+1. **Node.js** 20 or newer (`node -v`). If missing, help the owner install the LTS version from nodejs.org.
+2. **Dependencies**: `npm ci` in `backend/` and in `addin/` (both have an `.npmrc` with `legacy-peer-deps=true`; keep it).
+3. **GitHub**: check `git push --dry-run`. If it is refused, the owner signs in (GitHub Desktop, or
+   `gh auth login` if the GitHub CLI is installed). The repository is public, so cloning needs no sign-in.
+4. **Cloudflare**: `cd backend && npx wrangler whoami`. If not logged in, run `npx wrangler login`;
+   the owner approves in their browser. Account ID `71e710fcb993f5fd4f814bf123fe7980` is already in the config.
+5. **Owner API key for smoke tests**: the owner has a file `secrets.local.txt` (lines `API_KEY=…` and
+   `LINK_SIGNING_SECRET=…`). Ask them to put a copy in the repository root. Read values from it with
+   shell commands; never display them.
+
+## Development workflow
+
+| Step | Command |
+|---|---|
+| Backend unit tests (48, run in the Workers runtime) | `cd backend && npm test && npm run typecheck` |
+| Add-in unit tests (18) | `cd addin && npm test && npm run typecheck` |
+| Browser tests with a simulated Outlook (44 checks) | see `e2e/README.md` |
+| Smoke test against the live site, under a temporary account | `E2E_API=… E2E_ADDIN=… E2E_KEY=$(sed -n 's/^API_KEY=//p' secrets.local.txt) node e2e/t3_smoke.js` |
+
+### Deploying
+
+- **Add-in** (static files): `cd addin && npm run deploy`. This builds with the live URLs and uploads.
+  The manifest only needs re-installing in Outlook if `addin/manifest.xml` changed. Outlook caches the
+  add-in's code: fully quit and reopen Outlook (Mac and iPhone) after a deploy.
+- **Backend**: `cd backend && npx wrangler deploy`.
+- **Database changes**: add a new numbered file in `backend/migrations/` (never edit one that has been
+  applied; 0001–0005 are applied). Before applying to the live database, export it:
+  `npx wrangler d1 export outlook-tracker --remote --output ../backup-<date>.sql`, test the migration
+  on a local database with old-format rows, then `npm run db:migrate:remote`, then deploy the backend.
+- After any deploy, run `e2e/t3_smoke.js` and fix or roll back before doing anything else.
+
+### Useful things to know
+
+- The add-in reports what its event handlers did to the backend (`POST /diag`, kept 7 days). Read them with
+  `npx wrangler d1 execute outlook-tracker --remote --command "SELECT datetime(created_at/1000,'unixepoch') t, body FROM diag ORDER BY id DESC LIMIT 20"`.
+  The task pane itself does not report errors yet; adding that (for "Send individually" and for
+  turning on notifications) is a good first improvement.
+- Classic Outlook on Windows loads `launchevent.js` in a JavaScript-only runtime: keep that bundle free
+  of DOM APIs and never let a tracking failure block sending (`event.completed({ allowEvent: true })` always).
+- Outlook mobile can only set the signature, not edit the body; see README section 1.
+- Things not yet confirmed in real Outlook are listed under "What to find out" below and in the pull
+  request description. Update the PR description's testing checklist as you confirm or fix them.
+- Commit small, descriptive commits and push to the branch. Do not merge the pull request or mark it
+  ready for review unless the owner asks.
 
 ## How to drive Outlook
 
@@ -82,9 +133,8 @@ select a received email (expected: "This email isn't tracked."). Code: `addin/sr
 Clicks from the owner's own devices are ignored on purpose. If the owner can open a tracked email on a
 phone using mobile data and tap the link, a click should then appear in the pane's **Emails** tab.
 
-## What to hand back
+## Recording what you find
 
-Write your findings to `docs/real-outlook-findings.md` in this folder (do not commit it unless asked):
-for each numbered item, what you did, what you saw, exact error text, console output, and screenshots'
-file names if you took any. Then show the owner the file's contents so they can paste them into the
-cloud session that owns the code, which will make the fixes and redeploy.
+Write findings to `docs/real-outlook-findings.md` (what you did, what you saw, exact error text,
+console output). Commit it with the fix it led to, so the history explains why the code changed.
+Tell the owner in plain words what was wrong, what you changed, and what they should re-check.
