@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "outlook-tracker",
+  "account_id": "71e710fcb993f5fd4f814bf123fe7980",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "outlook-tracker",
+      "database_id": "8d3b4d05-73b1-4fd5-a5f7-6e4de72d252a",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // 03:17 UTC daily: purge data older than RETENTION_DAYS. Hourly at :05: daily digests.
+  "triggers": { "crons": ["17 3 * * *", "5 * * * *"] },
+
+  "vars": {
+    // Origin(s) that host the add-in, comma separated. Must match the add-in's
+    // SourceLocation host, e.g. "https://addin.example.com". Use "*" only for testing.
+    "ALLOWED_ORIGINS": "https://outlook-tracker-addin.mohammedk.workers.dev,https://localhost:3000",
+    "RETENTION_DAYS": "90",
+    "AUTOMATED_WINDOW_SECONDS": "10",
+    // "ip_or_ua_network" (same IP, or same user agent on the same network) | "ip_or_ua" | "ip" | "off"
+    "SENDER_MATCH": "ip_or_ua_network",
+    "SENDER_FINGERPRINT_DAYS": "30"
+    // Optional custom tracking domain(s) for the URLs inside emails: a JSON map from the
+    // sender's email domain to an origin, "*" = default. Each origin must be a custom domain
+    // of this Worker (the domain's DNS has to be on Cloudflare). Example:
+    // "TRACKING_ORIGINS": "{\"granadafunds.com\":\"https://t.granadafunds.com\",\"*\":\"https://t.elgwailykamal.com\"}"
+  }
+  // Secrets (set with `npx wrangler secret put <NAME>`): API_KEY, LINK_SIGNING_SECRET
+}

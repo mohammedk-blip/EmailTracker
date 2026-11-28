@@ -1,0 +1,262 @@
+import { apiOrigin, type TrackerSettings } from "./config";
+import { mark } from "./mailbox";
+
+export type Confidence = "high" | "medium" | "low" | "none";
+export type Status = "clicked" | "opened" | "possibly_opened" | "automated_only" | "not_opened";
+export type Tier = "hot" | "warm" | "cold" | "none";
+
+export interface RegisterRequest {
+  id: string;
+  subject: string;
+  recipients: string[];
+  sender?: string;
+  sentAt?: number;
+  source: "onsend" | "manual" | "mobile-compose";
+  links?: string[];
+  tag?: string | null;
+  /** Tracking ids already in the body (an individual copy keeps its pre-registered id). */
+  candidateIds?: string[];
+}
+
+export interface RegisterResponse {
+  /** false when a recipient is on the never-track list: no pixel must be inserted. */
+  tracked?: boolean;
+  reason?: string;
+  matched?: string[];
+  id: string;
+  sentAt: number;
+  pixelUrl: string;
+  trackedLinks: Record<string, string>;
+  /** Signature stored on the backend for the sender address, if any. */
+  signature?: string | null;
+  origins?: string[];
+}
+
+export interface BatchItem {
+  recipient: string;
+  id: string;
+  pixelUrl: string;
+  trackedLinks: Record<string, string>;
+}
+export interface BatchResponse {
+  groupId: string;
+  items: BatchItem[];
+  skipped: string[];
+  origins?: string[];
+}
+
+export interface TrackedEvent {
+  at: number;
+  ip: string | null;
+  userAgent: string | null;
+  country: string | null;
+  network: string | null;
+  classification: "human" | "uncertain" | "automated";
+  confidence?: Confidence;
+  reason: string | null;
+  url?: string;
+}
+
+export interface TrackedMessage {
+  id: string;
+  subject: string;
+  recipients: string[];
+  sender: string | null;
+  sentAt: number;
+  source: string;
+  tag?: string | null;
+  groupId?: string | null;
+  state?: string;
+  status: Status;
+  confidence?: Confidence;
+  summary: {
+    humanOpens: number;
+    uncertainOpens?: number;
+    automatedOpens: number;
+    ignoredSenderOpens: number;
+    humanClicks: number;
+    automatedClicks: number;
+    firstHumanOpenAt: number | null;
+    lastHumanOpenAt: number | null;
+    lastActivityAt?: number | null;
+  };
+  opens: TrackedEvent[];
+  clicks: TrackedEvent[];
+}
+
+export interface UserSettings {
+  neverTrack: string[];
+  alertOnOpen: boolean;
+  alertOnClick: boolean;
+  webhookUrl: string;
+  digestEnabled: boolean;
+  digestHour: number;
+  timezone: string;
+}
+export interface Account {
+  id: string;
+  name: string;
+  email: string | null;
+  role: "admin" | "member";
+  settings: UserSettings;
+}
+export interface TeamUser {
+  id: string;
+  name: string;
+  email: string | null;
+  role: string;
+  createdAt: number;
+  lastSeen: number | null;
+  messages: number;
+}
+
+export interface DealSummary {
+  tag: string;
+  messages: number;
+  lastSentAt: number;
+  opened: number;
+  clicked: number;
+}
+export interface RecipientEngagement {
+  email: string;
+  sent: number;
+  opened: number;
+  possiblyOpened: number;
+  clicked: number;
+  lastActivityAt: number | null;
+  score: number;
+  tier: Tier;
+  exact: boolean;
+}
+export interface DealDetail {
+  tag: string;
+  totals: { messages: number; opened: number; clicked: number };
+  recipients: RecipientEngagement[];
+  messages: TrackedMessage[];
+}
+export interface Digest {
+  since: number;
+  until: number;
+  sent: number;
+  /** Exact totals; the lists are capped. */
+  counts?: { opened: number; clicked: number; needsFollowUp: number };
+  opened: TrackedMessage[];
+  clicked: TrackedMessage[];
+  needsFollowUp: TrackedMessage[];
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public body: string,
+  ) {
+    super(`Tracker API ${status}: ${body}`);
+  }
+}
+
+async function request<T>(s: TrackerSettings, path: string, init: RequestInit = {}, timeoutMs = 8000): Promise<T> {
+  if (!s.apiKey) throw new Error("No API key configured. Open the Email Tracker pane > Settings.");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  mark(`start fetch ${init.method ?? "GET"} ${path.split("?")[0]}`);
+  try {
+    const res = await fetch(apiOrigin(s) + path, {
+      ...init,
+      signal: ctrl.signal,
+      headers: { Authorization: `Bearer ${s.apiKey}`, "Content-Type": "application/json", ...(init.headers ?? {}) },
+    });
+    mark(`fetch status ${res.status}`);
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return (res.status === 204 ? undefined : await res.json()) as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const send = (method: string, body?: unknown): RequestInit => ({ method, body: body === undefined ? undefined : JSON.stringify(body) });
+
+// ---- messages
+export const registerMessage = (s: TrackerSettings, body: RegisterRequest) =>
+  request<RegisterResponse>(s, "/messages", send("POST", body));
+
+export const registerBatch = (
+  s: TrackerSettings,
+  body: { subject: string; recipients: string[]; sender?: string; tag?: string | null; links?: string[] },
+) => request<BatchResponse>(s, "/messages/batch", send("POST", body), 15000);
+
+export const updateMessage = (s: TrackerSettings, id: string, body: Partial<RegisterRequest>) =>
+  request<{ ok: true; tracked?: boolean; reason?: string }>(s, `/messages/${encodeURIComponent(id)}`, send("PATCH", body));
+
+export const deleteMessage = (s: TrackerSettings, id: string) =>
+  request<{ ok: true }>(s, `/messages/${encodeURIComponent(id)}`, send("DELETE"));
+
+export const listMessages = (
+  s: TrackerSettings,
+  opts: { sender?: string; tag?: string; ids?: string[]; limit?: number } = {},
+) => {
+  const q = new URLSearchParams();
+  if (opts.sender) q.set("sender", opts.sender);
+  if (opts.tag) q.set("tag", opts.tag);
+  if (opts.ids?.length) q.set("ids", opts.ids.join(","));
+  q.set("limit", String(opts.limit ?? 50));
+  return request<{ messages: TrackedMessage[] }>(s, `/messages?${q}`);
+};
+
+// ---- deals, digest
+export const listDeals = (s: TrackerSettings) => request<{ deals: DealSummary[] }>(s, "/deals");
+export const getDeal = (s: TrackerSettings, tag: string) => request<DealDetail>(s, `/deals/${encodeURIComponent(tag)}`);
+export const getDigest = (s: TrackerSettings, hours = 24) => request<Digest>(s, `/digest?hours=${hours}`);
+
+// ---- account, team
+export const getMe = (s: TrackerSettings) => request<Account>(s, "/me");
+export const patchMe = (s: TrackerSettings, body: { name?: string; email?: string | null; settings?: Partial<UserSettings> }) =>
+  request<Account>(s, "/me", send("PATCH", body));
+export const listUsers = (s: TrackerSettings) => request<{ users: TeamUser[] }>(s, "/users");
+export const createUser = (s: TrackerSettings, body: { name: string; email?: string }) =>
+  request<{ user: TeamUser; apiKey: string }>(s, "/users", send("POST", body));
+export const deleteUser = (s: TrackerSettings, id: string) => request<{ ok: true }>(s, `/users/${encodeURIComponent(id)}`, send("DELETE"));
+export const rotateUserKey = (s: TrackerSettings, id: string) =>
+  request<{ apiKey: string }>(s, `/users/${encodeURIComponent(id)}/rotate-key`, send("POST"));
+
+// ---- push notifications
+export const getPushKey = (s: TrackerSettings) => request<{ publicKey: string }>(s, "/push/key");
+export const pushSubscribe = (s: TrackerSettings, body: unknown) => request<{ ok: true }>(s, "/push/subscribe", send("POST", body));
+export const pushUnsubscribe = (s: TrackerSettings, endpoint: string) =>
+  request<{ ok: true }>(s, "/push/subscribe", send("DELETE", { endpoint }));
+export const pushTest = (s: TrackerSettings) =>
+  request<{ push: { endpointHost: string; status: number | string }[]; webhook: number | string | null }>(s, "/push/test", send("POST"), 15000);
+export const listPushSubscriptions = (s: TrackerSettings) =>
+  request<{ subscriptions: { endpoint: string; label: string | null; createdAt: number; lastOk: number | null }[] }>(s, "/push/subscriptions");
+
+// ---- signatures
+/** Signature saved for a sending address (null if none saved). */
+export async function getSignature(s: TrackerSettings, email: string): Promise<string | null> {
+  try {
+    const r = await request<{ html: string }>(s, `/signatures/${encodeURIComponent(email.toLowerCase())}`, {}, 5000);
+    return r.html;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+export const putSignature = (s: TrackerSettings, email: string, html: string) =>
+  request<{ ok: true }>(s, `/signatures/${encodeURIComponent(email.toLowerCase())}`, html ? send("PUT", { html }) : send("DELETE"));
+
+/**
+ * Fire-and-forget diagnostic report (steps reached, timings, Outlook client info).
+ * Uses keepalive so it can finish after the handler signals completion. Never throws.
+ */
+export function sendDiagnostics(s: TrackerSettings, data: Record<string, unknown>): void {
+  try {
+    if (!s.apiKey || s.diagnostics === false) return;
+    fetch(apiOrigin(s) + "/diag", {
+      method: "POST",
+      keepalive: true,
+      headers: { Authorization: `Bearer ${s.apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(data).slice(0, 8000),
+    }).catch(() => undefined);
+  } catch {
+    /* diagnostics are best-effort */
+  }
+}

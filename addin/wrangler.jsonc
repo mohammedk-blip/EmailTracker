@@ -1,0 +1,17 @@
+{
+  // Hosts the built add-in (dist/) as static files on Cloudflare Workers static assets.
+  // Deploy: `npm run deploy` (builds with the production URLs below, then `wrangler deploy`).
+  "$schema": "../backend/node_modules/wrangler/config-schema.json",
+  "name": "outlook-tracker-addin",
+  "account_id": "71e710fcb993f5fd4f814bf123fe7980",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page",
+    // Serve taskpane.html / commands.html at exactly the URLs in the manifest
+    // (the default "auto-trailing-slash" would 307-redirect them to /taskpane).
+    "html_handling": "none"
+  },
+  // No scheduled jobs for the static site (explicitly empty so any old cron is removed).
+  "triggers": { "crons": [] }
+}
