@@ -19,6 +19,9 @@ const PendingCopies: React.FC<{ settings: TrackerSettings; version: number }> = 
   const [batches, setBatches] = React.useState<PendingBatch[]>(() => listPending(mailbox));
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [busy, setBusy] = React.useState(false);
+  // Outlook creates a draft on every request, even if its window never appears, so opening a copy
+  // a second time needs a second, deliberate click.
+  const [confirmAgain, setConfirmAgain] = React.useState<string | null>(null);
   const refresh = React.useCallback(() => setBatches(listPending(mailbox)), [mailbox]);
   React.useEffect(refresh, [refresh, version]);
   const canOpen = canOpenDrafts();
@@ -31,6 +34,7 @@ const PendingCopies: React.FC<{ settings: TrackerSettings; version: number }> = 
     try {
       await openDraft({ recipient, subject: b.subject, htmlBody: it.htmlBody });
       markPendingOpened(b.id, recipient);
+      setConfirmAgain(null);
       setErrors((e) => ({ ...e, [key]: "" }));
       refresh();
       return true;
@@ -74,11 +78,12 @@ const PendingCopies: React.FC<{ settings: TrackerSettings; version: number }> = 
               <div className={styles.col} style={{ marginTop: 6 }}>
                 <Text size={200}>
                   {b.items.length} tracked copies are ready. Open each one, check it and send it. When they are all sent, discard the
-                  original draft.
+                  original draft. If no window appears after “Open draft”, the draft is waiting in your Drafts folder.
                 </Text>
                 {b.skipped.length > 0 && <Text size={200}>Skipped (never-track list): {b.skipped.join(", ")}.</Text>}
                 {b.items.map((it) => {
-                  const err = errors[`${b.id}|${it.recipient}`];
+                  const key = `${b.id}|${it.recipient}`;
+                  const err = errors[key];
                   return (
                     <div key={it.recipient} className={styles.spread}>
                       <Text size={200} style={{ overflowWrap: "anywhere" }}>
@@ -86,9 +91,25 @@ const PendingCopies: React.FC<{ settings: TrackerSettings; version: number }> = 
                         {it.recipient}
                         {err ? ` · ${err}` : ""}
                       </Text>
-                      <Button size="small" appearance={it.opened ? "subtle" : "secondary"} disabled={busy} onClick={() => openOne(b, it.recipient)}>
-                        {it.opened ? "Open again" : "Open draft"}
-                      </Button>
+                      {!it.opened ? (
+                        <Button size="small" appearance="secondary" disabled={busy} onClick={() => openOne(b, it.recipient)}>
+                          Open draft
+                        </Button>
+                      ) : confirmAgain === key ? (
+                        <Button size="small" appearance="secondary" disabled={busy} onClick={() => openOne(b, it.recipient)}>
+                          Make another draft
+                        </Button>
+                      ) : (
+                        <Button size="small" appearance="subtle" disabled={busy} onClick={() => setConfirmAgain(key)}>
+                          Open again
+                        </Button>
+                      )}
+                      {it.opened && confirmAgain === key && (
+                        <Text size={200} block style={{ flexBasis: "100%" }}>
+                          A draft for this person was already created: look in your Drafts folder first. “Make another draft” adds a
+                          second one.
+                        </Text>
+                      )}
                     </div>
                   );
                 })}

@@ -47,6 +47,12 @@ const pixelIds = (html) => [...html.matchAll(/localhost:8787\/o\/([A-Za-z0-9_-]+
   check('individual: links are tracked per recipient', forms[0].htmlBody.includes(`/l/${ids[0][0]}?u=`) && forms[1].htmlBody.includes(`/l/${ids[1][0]}?u=`));
   check('individual: copies stay hidden until sent', !api('/messages?limit=50').messages.some((m) => ids.flat().includes(m.id)));
   await page.getByRole('button', { name: 'Open again' }).first().waitFor({ timeout: 5000 });
+  await page.getByRole('button', { name: 'Open again' }).first().click();
+  await page.getByText(/already created: look in your Drafts folder first/).waitFor({ timeout: 5000 });
+  const afterAsk = await page.evaluate(() => window.__forms.length);
+  await page.getByRole('button', { name: 'Make another draft' }).click();
+  await page.waitForFunction(() => window.__forms.length === 3, null, { timeout: 5000 });
+  check('individual: "Open again" asks first, so repeated clicks do not pile up drafts', afterAsk === 2);
   await page.getByRole('button', { name: 'Finished: remove from here' }).click();
   await page.waitForFunction((k) => localStorage.getItem(k) === null, PENDING, { timeout: 5000 });
   check('individual: opened copies are ticked and a finished set can be removed', (await page.getByTestId('pending-copies').count()) === 0);

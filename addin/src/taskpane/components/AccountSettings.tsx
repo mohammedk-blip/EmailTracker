@@ -180,7 +180,7 @@ export function PushSettings({ settings, inOutlook }: { settings: TrackerSetting
               Turn off on this device
             </Button>
           ) : (
-            <Button appearance="primary" disabled={busy} onClick={() => run("push.enable", async () => (await enablePush(settings), "Notifications are on for this device."))}>
+            <Button appearance="primary" disabled={busy} onClick={() => run("push.enable", async () => (await enablePush(settings), "Notifications are on for this device. Use “Send a test alert” to check that a banner really appears."))}>
               Turn on notifications on this device
             </Button>
           )}
@@ -196,7 +196,8 @@ export function PushSettings({ settings, inOutlook }: { settings: TrackerSetting
               const ok = r.push.filter((p) => typeof p.status === "number" && p.status >= 200 && p.status < 300).length;
               const hook = r.webhook === null ? "" : ` Webhook: ${r.webhook}.`;
               if (!r.push.length && r.webhook === null) throw new Error("Nothing to send to: turn on notifications on a device or add a webhook first.");
-              return `Test sent to ${ok} of ${r.push.length} device(s).${hook}`;
+              const hint = ok > 0 ? " No banner within a few seconds? Allow notifications for this browser in your computer's or phone's own settings (on a Mac: System Settings > Notifications), and check that Do Not Disturb or a Focus is off." : "";
+              return `Test sent to ${ok} of ${r.push.length} device(s).${hook}${hint}`;
             })
           }
         >
