@@ -34,6 +34,7 @@ const fmt = (t: number) => new Date(t).toLocaleString(undefined, { dateStyle: "m
 const REASONS: Record<string, string> = {
   apple_mpp: "Apple Mail Privacy Protection",
   google_image_proxy: "Google image proxy",
+  google_network: "Google network (Gmail scan/prefetch)",
   yahoo_image_proxy: "Yahoo image proxy",
   too_soon_after_send: "within 10 s of sending",
   bot_user_agent: "bot / HTTP client",
@@ -81,6 +82,7 @@ const TrackedList: React.FC<{ settings: TrackerSettings }> = ({ settings }) => {
   const [data, setData] = React.useState<TrackedMessage[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
+  const me = React.useMemo(senderEmail, []);
   const [onlyMine, setOnlyMine] = React.useState(true);
 
   const load = React.useCallback(async () => {
@@ -88,17 +90,20 @@ const TrackedList: React.FC<{ settings: TrackerSettings }> = ({ settings }) => {
     setLoading(true);
     setError(null);
     try {
-      const r = await listMessages(settings, { sender: onlyMine ? senderEmail() : undefined, limit: 100 });
+      const r = await listMessages(settings, { sender: onlyMine && me ? me : undefined, limit: 100 });
       setData(r.messages);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, [settings, onlyMine]);
+  }, [settings, onlyMine, me]);
 
   React.useEffect(() => {
     load();
+    // Keep the list fresh while the pane is pinned or the dashboard is left open.
+    const t = setInterval(load, 60_000);
+    return () => clearInterval(t);
   }, [load]);
 
   if (!settings.apiKey)
@@ -111,7 +116,11 @@ const TrackedList: React.FC<{ settings: TrackerSettings }> = ({ settings }) => {
   return (
     <div>
       <div className={styles.toolbar}>
-        <Checkbox label="Only mine" checked={onlyMine} onChange={(_, d) => setOnlyMine(!!d.checked)} />
+        {me ? (
+          <Checkbox label="Only mine" checked={onlyMine} onChange={(_, d) => setOnlyMine(!!d.checked)} />
+        ) : (
+          <Text size={200}>All tracked emails · refreshes every minute</Text>
+        )}
         <Button size="small" onClick={load} disabled={loading}>
           {loading ? <Spinner size="tiny" /> : "Refresh"}
         </Button>

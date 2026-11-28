@@ -72,6 +72,12 @@ module.exports = async (env, options) => {
         template: "./src/taskpane/taskpane.html",
         chunks: ["polyfill", "taskpane", "react"],
       }),
+      // Same app as a standalone page (no email needed): bookmark it or add it to a phone's home screen.
+      new HtmlWebpackPlugin({
+        filename: "dashboard.html",
+        template: "./src/taskpane/taskpane.html",
+        chunks: ["polyfill", "taskpane", "react"],
+      }),
       new CopyWebpackPlugin({
         patterns: [
           {

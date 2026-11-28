@@ -45,6 +45,9 @@ const RULES: Rule[] = [
   { reason: "apple_mpp", test: (fp) => fp.userAgent.trim() === "Mozilla/5.0" },
   { reason: "apple_mpp", test: org(/\bapple\b/i) },
   { reason: "google_image_proxy", test: ua(/GoogleImageProxy|ggpht\.com/i) },
+  // Gmail also scans/prefetches on delivery from Google's network with an ordinary
+  // Chrome user agent (seen in testing: an "open" 5 s after send from Google LLC).
+  { reason: "google_network", test: org(/\bgoogle\b/i) },
   { reason: "yahoo_image_proxy", test: ua(/YahooMailProxy/i) },
   { reason: "security_scanner:mimecast", test: (fp) => /mimecast/i.test(fp.userAgent) || org(/mimecast/i)(fp) },
   { reason: "security_scanner:proofpoint", test: (fp) => /proofpoint/i.test(fp.userAgent) || org(/proofpoint/i)(fp) },

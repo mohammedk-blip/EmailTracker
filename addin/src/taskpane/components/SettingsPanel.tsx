@@ -9,7 +9,7 @@ import {
   Textarea,
   makeStyles,
 } from "@fluentui/react-components";
-import { saveSettings, type TrackerSettings } from "../../shared/config";
+import { inOutlook, saveSettings, type TrackerSettings } from "../../shared/config";
 
 const useStyles = makeStyles({ col: { display: "flex", flexDirection: "column", gap: "12px" } });
 
@@ -20,6 +20,7 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
   const styles = useStyles();
   const [s, setS] = React.useState<TrackerSettings>(settings);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const outlook = React.useMemo(inOutlook, []);
   const set = <K extends keyof TrackerSettings>(k: K, v: TrackerSettings[K]) => setS((p) => ({ ...p, [k]: v }));
 
   const save = async () => {
@@ -28,7 +29,12 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
       if (!/^https?:\/\//.test(clean.apiUrl)) throw new Error("Backend URL must start with https://");
       await saveSettings(clean);
       onSaved(clean);
-      setMsg({ ok: true, text: "Saved. Settings sync to your other Outlook clients." });
+      setMsg({
+        ok: true,
+        text: outlook
+          ? "Saved. Settings sync to your other Outlook clients."
+          : "Saved in this browser only.",
+      });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
     }
@@ -42,6 +48,16 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
       <Field label="API key">
         <Input type="password" value={s.apiKey} onChange={(_, d) => set("apiKey", d.value)} />
       </Field>
+      {!outlook && (
+        <MessageBar intent="info">
+          <MessageBarBody>
+            This dashboard only needs the backend URL and API key, saved in this browser. Tracking options
+            (default on/off, links, mobile) are set from the Email Tracker pane inside Outlook.
+          </MessageBarBody>
+        </MessageBar>
+      )}
+      {outlook && (
+        <>
       <Switch
         checked={s.trackByDefault}
         onChange={(_, d) => set("trackByDefault", d.checked)}
@@ -60,6 +76,8 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
         >
           <Textarea value={s.mobileSignatureHtml} onChange={(_, d) => set("mobileSignatureHtml", d.value)} rows={3} />
         </Field>
+      )}
+        </>
       )}
       <Button appearance="primary" onClick={save}>
         Save

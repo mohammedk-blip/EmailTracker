@@ -82,8 +82,10 @@ async function onMessageSendHandler(event: Office.AddinCommands.Event) {
  * signature. The message is registered now; send time is unknown on mobile.
  */
 async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
+  mark("onNewMessageCompose start");
+  const s = loadSettings();
+  let outcome = !s.apiKey ? "no api key" : !s.trackOnMobile ? "mobile tracking is off in Settings" : "started";
   try {
-    const s = loadSettings();
     if (s.apiKey && s.trackOnMobile) {
       const item = composeItem();
       const id = generateTrackingId();
@@ -95,6 +97,7 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
         sentAt: Date.now(),
         source: "mobile-compose",
       });
+      mark("start body.setSignatureAsync");
       await new Promise<void>((resolve, reject) =>
         item.body.setSignatureAsync(
           (s.mobileSignatureHtml || "") + pixelTag(reg.pixelUrl),
@@ -103,10 +106,14 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
         ),
       );
       await setSession(item, SESSION_ID, id).catch(() => undefined);
+      outcome = `tracked ${id}`;
     }
   } catch (e) {
     console.error("Email Tracker: mobile compose tracking failed", e);
+    outcome = `error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300);
   } finally {
+    mark(`complete (${outcome})`);
+    sendDiagnostics(s, { handler: "onNewMessageCompose", outcome, trace, client: clientInfo() });
     event.completed();
   }
 }

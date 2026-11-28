@@ -190,6 +190,7 @@ describe("classify()", () => {
     [{ asOrg: "Proofpoint, Inc." }, "security_scanner:proofpoint"],
     [{ asOrg: "Microsoft Corporation" }, "security_scanner:microsoft_defender"],
     [{ asOrg: "Apple Inc." }, "apple_mpp"],
+    [{ asOrg: "Google LLC" }, "google_network"],
     [{ userAgent: "python-requests/2.31" }, "bot_user_agent"],
   ])("%o -> %s", (over, reason) => {
     expect(classify({ ...base, ...over }, t0 + 60_000, t0, 10_000)).toEqual({ classification: "automated", reason });

@@ -23,6 +23,7 @@ Task pane ──GET /messages──▶ Worker: emails + opens + clicks + summary
 | Backend Worker + D1 (`outlook-tracker`) | https://outlook-tracker.mohammedk.workers.dev | `cd backend && npx wrangler deploy` |
 | Add-in static files (`outlook-tracker-addin`, Workers static assets) | https://outlook-tracker-addin.mohammedk.workers.dev | `cd addin && npm run deploy` (builds with the URLs above, then `wrangler deploy`) |
 | Manifest to sideload or upload | https://outlook-tracker-addin.mohammedk.workers.dev/manifest.xml | — |
+| **Dashboard** (tracked emails without opening Outlook; bookmark or add to phone home screen) | https://outlook-tracker-addin.mohammedk.workers.dev/dashboard.html | deployed with the add-in |
 
 The add-in is hosted with **Workers static assets** (`addin/wrangler.jsonc`), Cloudflare's successor to Pages, rather than a classic Pages project. `npm run deploy` sets environment variables inline, so on Windows run it from Git Bash or WSL.
 
@@ -181,6 +182,15 @@ npm run validate                       # Microsoft's online manifest validator
 ```
 
 For a real end-to-end test, point the add-in at the **deployed** Worker, not `http://localhost:8787`. Recipients can't reach your laptop, and mail clients won't load images over plain `http`.
+
+### Keeping it open: pinning and the dashboard
+
+Outlook add-in buttons are tied to an email, so Outlook greys them out when no single email is open or selected. Two ways around that:
+
+* **Pin the pane.** Open **Email Tracker**, then click the **pin** icon at the top of the pane. It then stays open as you move between emails (Outlook on the web, new and classic Outlook on Windows, Mac). Pinning applies separately to reading and composing.
+* **Use the dashboard** at `/dashboard.html`. It's the same list as a normal web page, so it works with no email selected and outside Outlook, including on your phone (Share → Add to Home Screen). Enter the backend URL and API key once per browser; they're saved in that browser only.
+
+Microsoft's "no item context" option (`SupportsNoItemContext`) isn't used. Per Microsoft's docs it doesn't work in Outlook on the web or new Outlook, and it would raise the add-in's minimum requirement set to 1.13, which risks hiding the add-in on mobile.
 
 ### End-to-end test checklist
 
