@@ -47,7 +47,7 @@ function corsHeaders(req: Request, env: Env): Record<string, string> {
   if (allowed.includes("*") || allowed.includes(origin)) {
     return {
       "Access-Control-Allow-Origin": origin,
-      "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Authorization, Content-Type",
       "Access-Control-Max-Age": "86400",
       Vary: "Origin",
@@ -210,15 +210,60 @@ async function registerMessage(req: Request, env: Env, url: URL, now: number): P
     .bind(id, String(body.subject ?? "").slice(0, 998), JSON.stringify(recipients), body.sender ?? null, sentAt, now, source)
     .run();
 
+  const signature = body.sender ? await getSignature(env, body.sender) : null;
   return json(
     {
       id,
       sentAt,
       pixelUrl: `${url.origin}/o/${id}.gif`,
       trackedLinks: await trackedLinksFor(env, url.origin, id, links),
+      signature,
     },
     201,
   );
+}
+
+const MAX_SIGNATURE = 10_000;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+async function getSignature(env: Env, email: string): Promise<string | null> {
+  const r = await env.DB.prepare("SELECT html FROM signatures WHERE email = ?1")
+    .bind(email.trim().toLowerCase())
+    .first<{ html: string }>();
+  return r?.html ?? null;
+}
+
+/** GET/PUT/DELETE /signatures/:email - one HTML signature per sending address. */
+async function handleSignature(req: Request, env: Env, rawEmail: string, now: number): Promise<Response> {
+  const email = decodeURIComponent(rawEmail).trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) return json({ error: "invalid_email" }, 400);
+  if (req.method === "GET") {
+    const html = await getSignature(env, email);
+    return html === null ? json({ error: "not_found" }, 404) : json({ email, html });
+  }
+  if (req.method === "PUT") {
+    let body: { html?: unknown };
+    try {
+      body = (await req.json()) as { html?: unknown };
+    } catch {
+      return json({ error: "invalid_json" }, 400);
+    }
+    const html = typeof body.html === "string" ? body.html : "";
+    if (html.length > MAX_SIGNATURE) return json({ error: "too_large", max: MAX_SIGNATURE }, 413);
+    if (/<script|\son\w+\s*=|javascript:/i.test(html)) return json({ error: "unsafe_html" }, 400);
+    await env.DB.prepare(
+      `INSERT INTO signatures (email, html, updated_at) VALUES (?1, ?2, ?3)
+       ON CONFLICT (email) DO UPDATE SET html = excluded.html, updated_at = excluded.updated_at`,
+    )
+      .bind(email, html, now)
+      .run();
+    return json({ ok: true, email });
+  }
+  if (req.method === "DELETE") {
+    await env.DB.prepare("DELETE FROM signatures WHERE email = ?1").bind(email).run();
+    return json({ ok: true });
+  }
+  return json({ error: "method_not_allowed" }, 405);
 }
 
 async function updateMessage(req: Request, env: Env, id: string): Promise<Response> {
@@ -239,6 +284,10 @@ async function updateMessage(req: Request, env: Env, id: string): Promise<Respon
     if (!r) return json({ error: "invalid_recipients" }, 400);
     sets.push(`recipients = ?${vals.length + 1}`);
     vals.push(JSON.stringify(r));
+  }
+  if (body.sender !== undefined) {
+    sets.push(`sender = ?${vals.length + 1}`);
+    vals.push(String(body.sender).slice(0, 320) || null);
   }
   if (body.sentAt !== undefined) {
     const t = parseSentAt(body.sentAt, Date.now());
@@ -469,6 +518,16 @@ export default {
     }
 
     // ---- authenticated API
+    const sigPath = /^\/signatures\/([^/]+)$/.exec(path);
+    if (sigPath) {
+      const cors = corsHeaders(req, env);
+      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+      if (!isAuthorized(req, env)) return json({ error: "unauthorized" }, 401, cors);
+      const res = await handleSignature(req, env, sigPath[1], now);
+      for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
+      return res;
+    }
+
     const msgPath = /^\/messages(?:\/([^/]+))?$/.exec(path);
     if (msgPath) {
       const cors = corsHeaders(req, env);

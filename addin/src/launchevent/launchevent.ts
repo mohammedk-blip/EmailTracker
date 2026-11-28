@@ -8,12 +8,13 @@
  * APIs and never let tracking failures block sending.
  */
 import { pixelTag, generateTrackingId, signatureToHtml } from "../shared/tracking";
-import { loadSettings } from "../shared/config";
-import { registerMessage, sendDiagnostics, updateMessage } from "../shared/api";
+import { apiOrigin, loadSettings, type TrackerSettings } from "../shared/config";
+import { getSignature, registerMessage, sendDiagnostics, updateMessage } from "../shared/api";
 import { applyTracking, shouldTrack } from "../shared/trackFlow";
 import {
   composeItem,
   getAllRecipients,
+  getFromAddress,
   getSession,
   getSubject,
   mark,
@@ -100,11 +101,13 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
     if (s.apiKey && s.trackOnMobile) {
       const item = composeItem();
       const id = generateTrackingId();
+      const from = await getFromAddress(item);
+      mark(`from ${from}`);
       const reg = await registerMessage(s, {
         id,
         subject: "",
         recipients: [],
-        sender: senderEmail(),
+        sender: from,
         sentAt: Date.now(),
         source: "mobile-compose",
       });
@@ -121,7 +124,8 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
       } catch {
         mark("composeType threw");
       }
-      const sig = signatureToHtml(s.mobileSignatureHtml || "") + pixelTag(reg.pixelUrl);
+      // Signature saved on the tracker for this From address wins; else this mailbox's setting.
+      const sig = pickSignature(s, from, reg.signature) + pixelTag(reg.pixelUrl);
       mark(`start body.setSignatureAsync (${sig.length} chars, custom signature ${s.mobileSignatureHtml ? "set" : "EMPTY"})`);
       sendDiagnostics(s, { handler: "onNewMessageCompose", stage: "before setSignatureAsync", trace, client: clientInfo() });
       await new Promise<void>((resolve, reject) =>
@@ -169,6 +173,60 @@ async function onMessageRecipientsChangedHandler(event: Office.AddinCommands.Eve
   }
 }
 
+function pickSignature(s: TrackerSettings, from: string | undefined, stored: string | null | undefined): string {
+  if (stored) {
+    mark("signature: saved for this address");
+    return stored;
+  }
+  const own = senderEmail();
+  // The mailbox's own setting only applies when sending as that mailbox.
+  if (!from || !own || from.toLowerCase() === own.toLowerCase()) {
+    mark(`signature: mailbox setting (${s.mobileSignatureHtml ? "set" : "empty"})`);
+    return signatureToHtml(s.mobileSignatureHtml || "");
+  }
+  mark("signature: none saved for this address");
+  return "";
+}
+
+/**
+ * Outlook mobile (4.2502+) and desktop: the user switched the From account
+ * (e.g. composing from a unified inbox). Swap in that account's signature and
+ * update the tracked message's sender. The pixel (tracking id) stays the same.
+ */
+async function onMessageFromChangedHandler(event: Office.AddinCommands.Event) {
+  if (MOBILE_DISABLED) return event.completed();
+  mark("onMessageFromChanged start");
+  const s = loadSettings();
+  let outcome = "started";
+  try {
+    const item = composeItem();
+    const id = await getSession(item, SESSION_ID);
+    if (!s.apiKey || !s.trackOnMobile || !id) {
+      outcome = !id ? "no tracking id on this draft" : "tracking off";
+    } else {
+      const from = await getFromAddress(item);
+      mark(`from ${from}`);
+      const [stored] = await Promise.all([
+        from ? getSignature(s, from).catch(() => null) : Promise.resolve(null),
+        from ? updateMessage(s, id, { sender: from }).catch(() => undefined) : Promise.resolve(undefined),
+      ]);
+      const sig = pickSignature(s, from, stored) + pixelTag(`${apiOrigin(s)}/o/${id}.gif`);
+      await new Promise<void>((resolve, reject) =>
+        item.body.setSignatureAsync(sig, { coercionType: Office.CoercionType.Html }, (r) => {
+          mark(`setSignatureAsync -> ${r.status}`);
+          return r.status === Office.AsyncResultStatus.Succeeded ? resolve() : reject(r.error);
+        }),
+      );
+      outcome = `signature updated for ${from}`;
+    }
+  } catch (e) {
+    outcome = `error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300);
+  } finally {
+    sendDiagnostics(s, { handler: "onMessageFromChanged", outcome, trace, client: clientInfo() });
+    event.completed();
+  }
+}
+
 /** "Track this email" compose button (ExecuteFunction). */
 async function trackThisEmail(event: Office.AddinCommands.Event) {
   const item = composeItem();
@@ -191,6 +249,7 @@ async function trackThisEmail(event: Office.AddinCommands.Event) {
 Office.actions.associate("onMessageSendHandler", onMessageSendHandler);
 Office.actions.associate("onNewMessageComposeHandler", onNewMessageComposeHandler);
 Office.actions.associate("onMessageRecipientsChangedHandler", onMessageRecipientsChangedHandler);
+Office.actions.associate("onMessageFromChangedHandler", onMessageFromChangedHandler);
 Office.actions.associate("trackThisEmail", trackThisEmail);
 
 // Diagnostics: report that the event runtime loaded at all. (Classic Outlook on

@@ -10,6 +10,8 @@ import {
 } from "@fluentui/react-components";
 import { inOutlook, saveSettings, type TrackerSettings } from "../../shared/config";
 import { MAX_SIGNATURE_CHARS } from "../../shared/signature";
+import { putSignature } from "../../shared/api";
+import { senderEmail } from "../../shared/mailbox";
 import SignatureEditor from "./SignatureEditor";
 
 /* global Office */
@@ -44,10 +46,18 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
         throw new Error(`Mobile signature is too large (${clean.mobileSignatureHtml.length} characters; limit ${MAX_SIGNATURE_CHARS}).`);
       await saveSettings(clean);
       onSaved(clean);
+      // Also store this mailbox's mobile signature on the tracker, keyed by address, so the
+      // phone can use the right one whichever account an email is sent from.
+      const me = outlook ? senderEmail() : undefined;
+      let sigNote = "";
+      if (me && clean.apiKey) {
+        await putSignature(clean, me, clean.mobileSignatureHtml);
+        sigNote = clean.mobileSignatureHtml ? ` Mobile signature saved for ${me}.` : ` Mobile signature cleared for ${me}.`;
+      }
       setMsg({
         ok: true,
         text: outlook
-          ? "Saved. Settings sync to your other Outlook clients."
+          ? `Saved. Settings sync to your other Outlook clients.${sigNote}`
           : "Saved in this browser only.",
       });
     } catch (e) {

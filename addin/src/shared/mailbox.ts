@@ -57,6 +57,22 @@ export async function getAllRecipients(item: Compose): Promise<string[]> {
   return [...new Set(lists.flat().map((r) => r.emailAddress).filter(Boolean))];
 }
 
+/**
+ * The account in the From field (differs from the mailbox owner when sending from
+ * another account or a unified inbox). Falls back to the mailbox owner.
+ */
+export async function getFromAddress(item: Compose): Promise<string | undefined> {
+  try {
+    if (item.from && typeof item.from.getAsync === "function") {
+      const f = await wrap<Office.EmailAddressDetails>("from.getAsync", (cb) => item.from.getAsync(cb), 3000);
+      if (f?.emailAddress) return f.emailAddress;
+    }
+  } catch {
+    /* fall back below */
+  }
+  return senderEmail();
+}
+
 export function senderEmail(): string | undefined {
   try {
     return Office.context.mailbox.userProfile.emailAddress || undefined;

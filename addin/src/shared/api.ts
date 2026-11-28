@@ -16,6 +16,8 @@ export interface RegisterResponse {
   sentAt: number;
   pixelUrl: string;
   trackedLinks: Record<string, string>;
+  /** Signature stored on the backend for the sender address, if any. */
+  signature?: string | null;
 }
 
 export interface TrackedEvent {
@@ -74,6 +76,23 @@ export const registerMessage = (s: TrackerSettings, body: RegisterRequest) =>
 
 export const updateMessage = (s: TrackerSettings, id: string, body: Partial<RegisterRequest>) =>
   request<{ ok: true }>(s, `/messages/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+
+/** Signature saved for a sending address (null if none saved). */
+export async function getSignature(s: TrackerSettings, email: string): Promise<string | null> {
+  try {
+    const r = await request<{ html: string }>(s, `/signatures/${encodeURIComponent(email.toLowerCase())}`, {}, 5000);
+    return r.html;
+  } catch (e) {
+    if (e instanceof Error && /Tracker API 404/.test(e.message)) return null;
+    throw e;
+  }
+}
+
+export const putSignature = (s: TrackerSettings, email: string, html: string) =>
+  request<{ ok: true }>(s, `/signatures/${encodeURIComponent(email.toLowerCase())}`, {
+    method: html ? "PUT" : "DELETE",
+    body: html ? JSON.stringify({ html }) : undefined,
+  });
 
 export const listMessages = (s: TrackerSettings, opts: { sender?: string; limit?: number } = {}) => {
   const q = new URLSearchParams();

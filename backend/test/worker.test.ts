@@ -32,6 +32,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM clicks"),
     env.DB.prepare("DELETE FROM messages"),
     env.DB.prepare("DELETE FROM sender_fingerprints"),
+    env.DB.prepare("DELETE FROM signatures"),
   ]);
 });
 
@@ -205,5 +206,30 @@ describe("POST /diag", () => {
     expect((await call("/diag", { method: "POST", body: "{}" })).status).toBe(401);
     const ok = await call("/diag", { method: "POST", headers: AUTH, body: JSON.stringify({ handler: "x" }) });
     expect(ok.status).toBe(204);
+  });
+});
+
+describe("signatures", () => {
+  const put = (email: string, html: string) =>
+    call(`/signatures/${encodeURIComponent(email)}`, { method: "PUT", headers: AUTH, body: JSON.stringify({ html }) });
+
+  it("stores one signature per address (case-insensitive) and returns it on register", async () => {
+    expect((await put("Mo@Example.com", "<b>Mo</b><br><a href=\"https://x.test\">x</a>")).status).toBe(200);
+    const got = (await (await call("/signatures/mo%40example.com", { headers: AUTH })).json()) as any;
+    expect(got.html).toContain("<b>Mo</b>");
+    const reg = (await (await register({ id: ID, sender: "mo@example.com" })).json()) as any;
+    expect(reg.signature).toContain("<b>Mo</b>");
+  });
+
+  it("rejects unsafe HTML, bad addresses and missing auth", async () => {
+    expect((await put("mo@example.com", '<img src=x onerror="alert(1)">')).status).toBe(400);
+    expect((await put("not-an-email", "<b>x</b>")).status).toBe(400);
+    expect((await call("/signatures/mo%40example.com")).status).toBe(401);
+  });
+
+  it("PATCH can change the sender", async () => {
+    await register({ id: ID, sender: "a@example.com" });
+    await call(`/messages/${ID}`, { method: "PATCH", headers: AUTH, body: JSON.stringify({ sender: "b@example.com" }) });
+    expect((await listOne(ID)).sender).toBe("b@example.com");
   });
 });

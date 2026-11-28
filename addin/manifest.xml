@@ -180,6 +180,8 @@
               <LaunchEvents>
                 <LaunchEvent Type="OnNewMessageCompose" FunctionName="onNewMessageComposeHandler" />
                 <LaunchEvent Type="OnMessageRecipientsChanged" FunctionName="onMessageRecipientsChangedHandler" />
+                <!-- Switching the From account (iOS/Android 4.2502+): swap in that account's signature. -->
+                <LaunchEvent Type="OnMessageFromChanged" FunctionName="onMessageFromChangedHandler" />
               </LaunchEvents>
               <SourceLocation resid="WebViewRuntime.Url"/>
             </ExtensionPoint>
