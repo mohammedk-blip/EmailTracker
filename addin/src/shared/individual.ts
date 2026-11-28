@@ -8,6 +8,7 @@
 import { registerBatch } from "./api";
 import { ownOrigins, type TrackerSettings } from "./config";
 import { composeItem, getAllRecipients, getBodyHtml, getBodyType, getFromAddress, getSession, getSubject, SESSION_TAG } from "./mailbox";
+import { removeSignatureBlock } from "./signature";
 import { shouldTrackLinks } from "./trackFlow";
 import { appendPixel, extractLinks, rewriteLinks, stripTrackingPixels } from "./tracking";
 
@@ -15,10 +16,21 @@ export const MAX_INDIVIDUAL = 50;
 /** Outlook rejects very large bodies when opening a pre-filled compose window. */
 const MAX_BODY_CHARS = 30_000;
 
-export interface IndividualResult {
-  opened: number;
-  failed: { recipient: string; error: string }[];
+export interface IndividualDraft {
+  recipient: string;
+  subject: string;
+  htmlBody: string;
+}
+
+export interface PreparedCopies {
+  drafts: IndividualDraft[];
+  /** Recipients left out because they are on the never-track list. */
   skipped: string[];
+}
+
+/** Opens one pre-filled compose window. Call from a click so the browser doesn't block the window. */
+export function openDraft(d: IndividualDraft): Promise<void> {
+  return openCompose({ toRecipients: [d.recipient], subject: d.subject, htmlBody: d.htmlBody });
 }
 
 function openCompose(params: { toRecipients: string[]; subject: string; htmlBody: string }): Promise<void> {
@@ -37,18 +49,18 @@ function openCompose(params: { toRecipients: string[]; subject: string; htmlBody
   return Promise.resolve();
 }
 
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 export async function previewIndividual(): Promise<{ recipients: string[]; subject: string }> {
   const item = composeItem();
   const [recipients, subject] = await Promise.all([getAllRecipients(item), getSubject(item)]);
   return { recipients, subject };
 }
 
-export async function createIndividualCopies(
-  s: TrackerSettings,
-  onProgress?: (done: number, total: number) => void,
-): Promise<IndividualResult> {
+/**
+ * Registers one tracked copy per recipient and returns the drafts to open.
+ * `dropSignature`: leave the signature block out of the copies (Outlook usually adds the
+ * default signature to new drafts itself, which would otherwise duplicate it).
+ */
+export async function prepareIndividualCopies(s: TrackerSettings, dropSignature: boolean): Promise<PreparedCopies> {
   const item = composeItem();
   if ((await getBodyType(item)) !== Office.CoercionType.Html) throw new Error("This is a plain-text email; tracking needs HTML format.");
   const [rawHtml, subject, recipients, from, tag, withLinks] = await Promise.all([
@@ -62,22 +74,18 @@ export async function createIndividualCopies(
   if (recipients.length < 2) throw new Error("Add at least two recipients (To, Cc or Bcc) first.");
   if (recipients.length > MAX_INDIVIDUAL) throw new Error(`That's ${recipients.length} recipients; the limit is ${MAX_INDIVIDUAL} at a time.`);
   const origins = ownOrigins(s);
-  const html = stripTrackingPixels(rawHtml, origins);
+  let html = stripTrackingPixels(rawHtml, origins);
+  if (dropSignature) html = removeSignatureBlock(html);
   if (html.length > MAX_BODY_CHARS) throw new Error("This email is too long to copy into individual drafts. Shorten it or remove pasted images.");
   const links = withLinks ? extractLinks(html, origins) : [];
 
   const batch = await registerBatch(s, { subject, recipients, sender: from, tag: tag || undefined, links });
-  const result: IndividualResult = { opened: 0, failed: [], skipped: batch.skipped };
-  for (const it of batch.items) {
-    const body = appendPixel(withLinks ? rewriteLinks(html, it.trackedLinks) : html, it.pixelUrl);
-    try {
-      await openCompose({ toRecipients: [it.recipient], subject, htmlBody: body });
-      result.opened++;
-    } catch (e) {
-      result.failed.push({ recipient: it.recipient, error: e instanceof Error ? e.message : String(e) });
-    }
-    onProgress?.(result.opened + result.failed.length, batch.items.length);
-    await pause(350); // give Outlook time to open each window
-  }
-  return result;
+  return {
+    skipped: batch.skipped,
+    drafts: batch.items.map((it) => ({
+      recipient: it.recipient,
+      subject,
+      htmlBody: appendPixel(withLinks ? rewriteLinks(html, it.trackedLinks) : html, it.pixelUrl),
+    })),
+  };
 }

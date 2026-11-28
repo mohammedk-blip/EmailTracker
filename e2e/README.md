@@ -21,7 +21,7 @@ cd e2e && bash seed.sh && node t1_dashboard.js && node t2_outlook.js
 
 `t1_dashboard.js`: lists, confidence labels, deal filter, deal ranking, digest, account settings,
 team (per-user keys and isolation), notification deep links.
-`t2_outlook.js`: compose pane (tag, link switch), individual sends, on-send (normal, individual copy,
+`t2_outlook.js`: compose pane (tag, link switch), individual sends (prepare, open one, open all), on-send (normal, individual copy,
 never-track), read-status pane incl. pinned-pane item changes, mobile handlers with the never-track list.
 
 Run `t1` before `t2` on a fresh seed: `t2` adds emails, which changes the counts `t1` checks.

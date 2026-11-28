@@ -1,8 +1,8 @@
 import * as React from "react";
-import { Button, Combobox, Field, MessageBar, MessageBarBody, Option, Switch, Text } from "@fluentui/react-components";
+import { Button, Checkbox, Combobox, Field, MessageBar, MessageBarBody, Option, Switch, Text } from "@fluentui/react-components";
 import { listDeals } from "../../shared/api";
 import type { TrackerSettings } from "../../shared/config";
-import { createIndividualCopies, MAX_INDIVIDUAL, previewIndividual } from "../../shared/individual";
+import { MAX_INDIVIDUAL, openDraft, prepareIndividualCopies, previewIndividual, type IndividualDraft } from "../../shared/individual";
 import { composeItem, getSession, setSession, SESSION_ID, SESSION_LINKS, SESSION_TAG, SESSION_TRACK } from "../../shared/mailbox";
 import { applyTracking } from "../../shared/trackFlow";
 import { useCommonStyles } from "./common";
@@ -21,7 +21,9 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
   const [msg, setMsg] = React.useState<Msg>(null);
   const [busy, setBusy] = React.useState(false);
   const [individual, setIndividual] = React.useState<{ recipients: string[]; subject: string } | null>(null);
-  const [progress, setProgress] = React.useState<string | null>(null);
+  const [dropSignature, setDropSignature] = React.useState(true);
+  const [drafts, setDrafts] = React.useState<(IndividualDraft & { opened?: boolean; error?: string })[] | null>(null);
+  const [skipped, setSkipped] = React.useState<string[]>([]);
   const onSendSupported = Office.context.requirements.isSetSupported("Mailbox", "1.12");
   const sessionSupported = Office.context.requirements.isSetSupported("Mailbox", "1.11");
   const fail = (e: unknown) => setMsg({ intent: "error", text: e instanceof Error ? e.message : String(e) });
@@ -75,22 +77,42 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
     }
   };
 
-  const runIndividual = async () => {
+  const prepare = async () => {
     setBusy(true);
-    setProgress("Preparing…");
     try {
-      const r = await createIndividualCopies(settings, (done, total) => setProgress(`Opening drafts: ${done} of ${total}`));
-      const notes = [`${r.opened} individual draft${r.opened === 1 ? "" : "s"} opened. Send each one, then discard this original.`];
-      if (r.skipped.length) notes.push(`Skipped (never-track list): ${r.skipped.join(", ")}.`);
-      if (r.failed.length) notes.push(`Couldn't open: ${r.failed.map((f) => f.recipient).join(", ")} (${r.failed[0].error}).`);
-      setMsg({ intent: r.failed.length ? "warning" : "success", text: notes.join(" ") });
+      const r = await prepareIndividualCopies(settings, dropSignature);
+      setDrafts(r.drafts);
+      setSkipped(r.skipped);
       setIndividual(null);
+      setMsg(null);
     } catch (e) {
       fail(e);
     } finally {
       setBusy(false);
-      setProgress(null);
     }
+  };
+
+  /** Each window is opened from its own click, so the browser's pop-up blocker allows it. */
+  const openOne = async (i: number) => {
+    if (!drafts) return;
+    const mark = (patch: { opened?: boolean; error?: string }) =>
+      setDrafts((list) => (list ? list.map((d, k) => (k === i ? { ...d, ...patch } : d)) : list));
+    try {
+      await openDraft(drafts[i]);
+      mark({ opened: true, error: undefined });
+    } catch (e) {
+      mark({ error: e instanceof Error ? e.message : String(e) });
+    }
+  };
+
+  const openAll = async () => {
+    if (!drafts) return;
+    setBusy(true);
+    for (let i = 0; i < drafts.length; i++) {
+      if (!drafts[i].opened) await openOne(i);
+      await new Promise((r) => setTimeout(r, 400)); // give Outlook time to open each window
+    }
+    setBusy(false);
   };
 
   return (
@@ -156,20 +178,55 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
           One email can only tell you that someone opened it. This makes a separate copy for each recipient, each tracked on its own, so
           you see exactly who opened and clicked.
         </Text>
-        {!individual ? (
+        {drafts ? (
+          <div className={styles.col} style={{ marginTop: 6 }}>
+            <Text size={200}>
+              {drafts.length} tracked copies are ready. Open each draft, check it, and send it. When you're done, discard this original.
+            </Text>
+            {skipped.length > 0 && <Text size={200}>Skipped (never-track list): {skipped.join(", ")}.</Text>}
+            {drafts.map((d, i) => (
+              <div key={d.recipient} className={styles.spread}>
+                <Text size={200} style={{ wordBreak: "break-all" }}>
+                  {d.opened ? "✓ " : ""}
+                  {d.recipient}
+                  {d.error ? ` · ${d.error}` : ""}
+                </Text>
+                <Button size="small" appearance={d.opened ? "subtle" : "secondary"} disabled={busy} onClick={() => openOne(i)}>
+                  {d.opened ? "Open again" : "Open draft"}
+                </Button>
+              </div>
+            ))}
+            <div className={styles.row}>
+              <Button size="small" appearance="primary" disabled={busy || drafts.every((d) => d.opened)} onClick={openAll}>
+                Open all
+              </Button>
+              <Button size="small" disabled={busy} onClick={() => setDrafts(null)}>
+                Done
+              </Button>
+            </div>
+            <Text size={200} className={styles.meta}>
+              If “Open all” only opens one window, your browser blocked the rest: use the “Open draft” buttons one at a time.
+            </Text>
+          </div>
+        ) : !individual ? (
           <Button size="small" style={{ marginTop: 6 }} disabled={busy || !settings.apiKey} onClick={startIndividual}>
             Create individual drafts…
           </Button>
         ) : (
           <div className={styles.col} style={{ marginTop: 6 }}>
             <Text size={200}>
-              This opens {individual.recipients.length} new drafts of “{individual.subject || "(no subject)"}”, one each to:{" "}
+              This prepares {individual.recipients.length} separate drafts of “{individual.subject || "(no subject)"}”, one each to:{" "}
               {individual.recipients.join(", ")}. Cc/Bcc recipients get their own copy too. Attachments are not copied: add them to each
-              draft, or share files as links. You then send each draft and discard this one.
+              draft, or share files as links.
             </Text>
+            <Checkbox
+              checked={dropSignature}
+              onChange={(_, d) => setDropSignature(!!d.checked)}
+              label="Leave my signature out of the copies (Outlook adds it to new drafts). Untick if your new drafts have no signature."
+            />
             <div className={styles.row}>
-              <Button size="small" appearance="primary" disabled={busy} onClick={runIndividual}>
-                {progress ?? `Open ${individual.recipients.length} drafts`}
+              <Button size="small" appearance="primary" disabled={busy} onClick={prepare}>
+                {busy ? "Preparing…" : `Prepare ${individual.recipients.length} drafts`}
               </Button>
               <Button size="small" disabled={busy} onClick={() => setIndividual(null)}>
                 Cancel

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { cleanSignatureHtml, extractSignatureFromBody } from "../src/shared/signature";
+import { cleanSignatureHtml, extractSignatureFromBody, removeSignatureBlock } from "../src/shared/signature";
 
 // Shapes taken from real test emails (Outlook on the web signature with an embedded
 // logo + link, and a desktop signature with bold name and website link).
@@ -44,5 +44,17 @@ describe("cleanSignatureHtml", () => {
   });
   it("blocks javascript: links", () => {
     expect(cleanSignatureHtml('<a href="javascript:alert(1)">x</a>').html).toBe("<a>x</a>");
+  });
+});
+
+describe("removeSignatureBlock", () => {
+  it("removes the signature block and keeps the rest", () => {
+    const out = removeSignatureBlock(OWA_BODY);
+    expect(out).toContain("Hello");
+    expect(out).not.toContain("Book time to meet with me");
+  });
+  it("leaves a body without a signature unchanged", () => {
+    const html = "<html><body><p>Hi</p></body></html>";
+    expect(removeSignatureBlock(html)).toBe(html);
   });
 });

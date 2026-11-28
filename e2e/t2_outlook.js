@@ -5,7 +5,7 @@ const pixelIds = (html) => [...html.matchAll(/localhost:8787\/o\/([A-Za-z0-9_-]+
   const TO = ['x@buyer-x.com', 'y@buyer-y.com', 'z@regulator.gov'];
 
   // ---- S3: compose pane
-  let { page, errors } = await open(browser, `${A}/taskpane.html`, 'compose', { settings: SETTINGS, to: TO, subject: 'Falcon teaser' });
+  let { page, errors } = await open(browser, `${A}/taskpane.html`, 'compose', { settings: SETTINGS, to: TO, subject: 'Falcon teaser', body: '<html><body><p>Hello</p><a href="https://example.com/teaser">Teaser</a><div id="Signature"><p>MY-SIGNATURE</p></div></body></html>' });
   await page.getByText('Track this email when sent').waitFor({ timeout: 15000 });
   check('compose: "This email" tab is selected with the tracking switch', true);
   const tagBox = page.getByRole('combobox', { name: 'Deal / tag' });
@@ -18,13 +18,20 @@ const pixelIds = (html) => [...html.matchAll(/localhost:8787\/o\/([A-Za-z0-9_-]+
 
   // Individual sends (z@regulator.gov is on the never-track list)
   await page.getByRole('button', { name: 'Create individual drafts…' }).click();
-  await page.getByText(/This opens 3 new drafts/).waitFor({ timeout: 8000 });
-  await page.getByRole('button', { name: 'Open 3 drafts' }).click();
-  await page.getByText(/2 individual drafts opened/).waitFor({ timeout: 15000 });
+  await page.getByText(/This prepares 3 separate drafts/).waitFor({ timeout: 8000 });
+  await page.getByRole('button', { name: 'Prepare 3 drafts' }).click();
+  await page.getByText(/2 tracked copies are ready/).waitFor({ timeout: 15000 });
+  check('individual: nothing opens until asked', (await page.evaluate(() => window.__forms.length)) === 0);
+  await page.getByRole('button', { name: 'Open draft' }).first().click();
+  await page.waitForFunction(() => window.__forms.length === 1);
+  check('individual: "Open draft" opens exactly one window', true);
+  await page.getByRole('button', { name: 'Open all' }).click();
+  await page.waitForFunction(() => window.__forms.length === 2, null, { timeout: 15000 });
   const forms = await page.evaluate(() => window.__forms);
   const note = await page.locator('body').innerText();
   check('individual: one draft per trackable recipient', forms.length === 2 && forms[0].toRecipients[0] === 'x@buyer-x.com' && forms[1].toRecipients[0] === 'y@buyer-y.com', JSON.stringify(forms.map((f) => f.toRecipients)));
   check('individual: never-track recipient is skipped and reported', note.includes('Skipped (never-track list): z@regulator.gov'));
+  check('individual: signature block is left out of the copies, body kept', !forms[0].htmlBody.includes('MY-SIGNATURE') && forms[0].htmlBody.includes('Hello'), forms[0].htmlBody.slice(0, 300));
   const ids = forms.map((f) => pixelIds(f.htmlBody));
   check('individual: each draft has its own single pixel', ids[0].length === 1 && ids[1].length === 1 && ids[0][0] !== ids[1][0], JSON.stringify(ids));
   check('individual: links are tracked per recipient', forms[0].htmlBody.includes(`/l/${ids[0][0]}?u=`) && forms[1].htmlBody.includes(`/l/${ids[1][0]}?u=`));

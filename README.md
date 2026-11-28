@@ -229,12 +229,14 @@ Give an email a **Deal / tag** in the compose pane (or add one later from the Em
 * **Hot** ≥ 30, **Warm** ≥ 10, **Cold** > 0. It is a heuristic for prioritising follow-ups, not a measurement.
 
 ### Send individually (per-recipient tracking)
-One email carries one pixel, so with several recipients you only learn that *someone* opened it. **Send individually** (compose pane) turns the draft into one draft per recipient (To, Cc and Bcc; max 50), each with its own pixel and its own tracked links. You send each draft and discard the original. Opens, clicks and deal scores are then exact per person.
+One email carries one pixel, so with several recipients you only learn that *someone* opened it. **Send individually** (compose pane) prepares one draft per recipient (To, Cc and Bcc; max 50), each with its own pixel and its own tracked links. You open each draft with a click (or **Open all**), send it, and discard the original. Opens, clicks and deal scores are then exact per person.
 
 * Attachments are not copied to the new drafts; add them to each, or share files as links.
+* By default your signature is left out of the copies, because Outlook normally adds the default signature to new drafts itself. Untick that option if your new drafts come up without a signature.
+* If **Open all** only opens one window, the browser's pop-up blocker stopped the rest: use the per-recipient **Open draft** buttons.
 * Bodies over about 30,000 characters can't be copied.
 * Copies are hidden from lists until they are actually sent (their own on-send step, or the first open from outside your devices, confirms them).
-* This uses Outlook's "open a new pre-filled message" function. It has been tested with a simulated Outlook only; check how your Outlook handles signatures in the new drafts before relying on it.
+* This uses Outlook's "open a new pre-filled message" function. It has been tested with a simulated Outlook only; check the first drafts carefully before relying on it.
 
 ### Never-track list
 **Settings → Never-track list**: addresses (`counsel@lawfirm.com`) or whole domains (`regulator.gov`, which also covers subdomains). If any recipient matches, the email goes out with no pixel and no tracked links, nothing is stored, and Send individually skips that person. It is enforced by the backend, so it applies on desktop, web and mobile.

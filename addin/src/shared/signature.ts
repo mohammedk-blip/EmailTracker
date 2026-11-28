@@ -96,3 +96,19 @@ export function extractSignatureFromBody(bodyHtml: string): string | null {
   const html = outer?.innerHTML.trim();
   return html ? html : null;
 }
+
+/**
+ * Removes the Outlook signature block from a body (used when copying a draft into new
+ * drafts, where Outlook may add the default signature again). Returns the html unchanged
+ * if no signature block is found.
+ */
+export function removeSignatureBlock(bodyHtml: string): string {
+  const doc = new DOMParser().parseFromString(bodyHtml, "text/html");
+  const candidates = Array.from(doc.querySelectorAll("[id]")).filter((e) =>
+    /(^|_|-)signature$|^signature|ms-outlook-mobile-signature/i.test(e.id),
+  );
+  const outer = candidates.filter((c) => !candidates.some((o) => o !== c && o.contains(c)));
+  if (!outer.length) return bodyHtml;
+  outer.forEach((e) => e.remove());
+  return doc.documentElement.outerHTML;
+}

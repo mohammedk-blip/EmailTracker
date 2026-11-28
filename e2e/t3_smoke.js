@@ -40,8 +40,9 @@ const UA_H = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTM
     // individual drafts through the deployed task pane
     ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'compose', { settings: S, to: ['p@smoke.example', 'q@smoke.example'], subject: 'Smoke split' }));
     await page.getByRole('button', { name: 'Create individual drafts…' }).click({ timeout: 20000 });
-    await page.getByRole('button', { name: 'Open 2 drafts' }).click();
-    await page.getByText(/2 individual drafts opened/).waitFor({ timeout: 20000 });
+    await page.getByRole('button', { name: 'Prepare 2 drafts' }).click();
+    await page.getByRole('button', { name: 'Open all' }).click({ timeout: 20000 });
+    await page.waitForFunction(() => window.__forms.length === 2, null, { timeout: 20000 });
     check('deployed task pane: individual drafts', (await page.evaluate(() => window.__forms.length)) === 2 && errors.length === 0, errors.join('|'));
     // read pane
     ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'read', { settings: S, body: `<html><body><img src="${reg.pixelUrl}"></body></html>` }));
