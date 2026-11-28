@@ -26,9 +26,11 @@ The add-in is already installed in the owner's mailboxes (`mohammed@elgwailykama
   print secrets in chat. If a screen asks for a key, ask the owner to paste it themselves.
 - The owner signs in to Microsoft, Google, GitHub and Cloudflare themselves, in windows they can see.
   Never ask for passwords or codes in chat.
-- The live system is the owner's working tool. Before each deploy: run the tests below, say in one
-  sentence what will change, and get the owner's OK. Never run a database migration without first
-  exporting the database (see "Deploying").
+- The owner is **not yet using the live system for real emails**, so you may deploy to it without
+  asking each time, provided that: the unit tests pass before the deploy, `e2e/t3_smoke.js` passes
+  after it, and you fix or roll back at once if it doesn't. Tell the owner afterwards what changed.
+  If the owner says they have started using it for real, go back to asking before every deploy.
+- Never run a database migration without first exporting the database (see "Deploying").
 - Never commit `secrets.local.txt`, `backup-*.sql` or anything containing keys (they are in `.gitignore`).
 - Only one session should develop and deploy at a time. The cloud session that wrote this note has
   stopped; if the owner goes back to it, pull its commits before continuing here.
@@ -79,6 +81,9 @@ The add-in is already installed in the owner's mailboxes (`mohammed@elgwailykama
   request description. Update the PR description's testing checklist as you confirm or fix them.
 - Commit small, descriptive commits and push to the branch. Do not merge the pull request or mark it
   ready for review unless the owner asks.
+
+The work to do, in priority order, with its current status, is in [`docs/ROADMAP.md`](ROADMAP.md).
+Keep that file up to date as you go: it is the owner's view of progress.
 
 ## How to drive Outlook
 
