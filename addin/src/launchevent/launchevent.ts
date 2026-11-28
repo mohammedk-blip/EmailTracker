@@ -91,86 +91,110 @@ async function onMessageSendHandler(event: Office.AddinCommands.Event) {
  * supported there), but it can set the signature, so the pixel goes in the
  * signature. The message is registered now; send time is unknown on mobile.
  */
-async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
+/**
+ * Registers a mobile draft and sets the From account's signature + pixel.
+ * Used by OnNewMessageCompose, and as a fallback by OnMessageFromChanged /
+ * OnMessageRecipientsChanged: Outlook on iOS doesn't fire OnNewMessageCompose when
+ * composing from the "All accounts" (unified) inbox, so the first event that does
+ * fire on a draft starts tracking.
+ */
+async function startMobileTracking(
+  s: TrackerSettings,
+  item: Office.MessageCompose,
+  handler: string,
+  extra: { subject?: string; recipients?: string[] } = {},
+): Promise<string> {
+  const id = generateTrackingId();
+  const from = await getFromAddress(item);
+  mark(`from ${from}`);
+  const reg = await registerMessage(s, {
+    id,
+    subject: extra.subject ?? "",
+    recipients: extra.recipients ?? [],
+    sender: from,
+    sentAt: Date.now(),
+    source: "mobile-compose",
+  });
+  // Which kind of compose this is (new / reply / forward), for diagnostics.
+  try {
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 2000);
+      item.getComposeTypeAsync((r) => {
+        clearTimeout(t);
+        mark(`composeType ${r.status === Office.AsyncResultStatus.Succeeded ? JSON.stringify(r.value) : "unavailable"}`);
+        resolve();
+      });
+    });
+  } catch {
+    mark("composeType threw");
+  }
+  // Signature saved on the tracker for this From address wins; else this mailbox's setting.
+  const sig = pickSignature(s, from, reg.signature) + pixelTag(reg.pixelUrl);
+  mark(`start body.setSignatureAsync (${sig.length} chars)`);
+  sendDiagnostics(s, { handler, stage: "before setSignatureAsync", trace, client: clientInfo() });
+  await setSignature(item, sig);
+  await setSession(item, SESSION_ID, id).catch(() => undefined);
+  return id;
+}
+
+function setSignature(item: Office.MessageCompose, html: string): Promise<void> {
+  return new Promise<void>((resolve, reject) =>
+    item.body.setSignatureAsync(html, { coercionType: Office.CoercionType.Html }, (r) => {
+      mark(`setSignatureAsync -> ${r.status}${r.error ? ` (${r.error.name}: ${r.error.message})` : ""}`);
+      return r.status === Office.AsyncResultStatus.Succeeded ? resolve() : reject(r.error);
+    }),
+  );
+}
+
+/** Runs a mobile handler with consistent settings checks, diagnostics and completion. */
+async function runMobileHandler(
+  event: Office.AddinCommands.Event,
+  handler: string,
+  work: (s: TrackerSettings, item: Office.MessageCompose) => Promise<string>,
+) {
   if (MOBILE_DISABLED) return event.completed();
-  mark("onNewMessageCompose start");
+  mark(`${handler} start`);
   const s = loadSettings();
-  sendDiagnostics(s, { handler: "onNewMessageCompose", stage: "start", trace, client: clientInfo() });
+  sendDiagnostics(s, { handler, stage: "start", trace, client: clientInfo() });
   let outcome = !s.apiKey ? "no api key" : !s.trackOnMobile ? "mobile tracking is off in Settings" : "started";
   try {
-    if (s.apiKey && s.trackOnMobile) {
-      const item = composeItem();
-      const id = generateTrackingId();
-      const from = await getFromAddress(item);
-      mark(`from ${from}`);
-      const reg = await registerMessage(s, {
-        id,
-        subject: "",
-        recipients: [],
-        sender: from,
-        sentAt: Date.now(),
-        source: "mobile-compose",
-      });
-      // Which kind of compose this is (new / reply / forward), for diagnostics.
-      try {
-        await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 2000);
-          item.getComposeTypeAsync((r) => {
-            clearTimeout(t);
-            mark(`composeType ${r.status === Office.AsyncResultStatus.Succeeded ? JSON.stringify(r.value) : "unavailable"}`);
-            resolve();
-          });
-        });
-      } catch {
-        mark("composeType threw");
-      }
-      // Signature saved on the tracker for this From address wins; else this mailbox's setting.
-      const sig = pickSignature(s, from, reg.signature) + pixelTag(reg.pixelUrl);
-      mark(`start body.setSignatureAsync (${sig.length} chars, custom signature ${s.mobileSignatureHtml ? "set" : "EMPTY"})`);
-      sendDiagnostics(s, { handler: "onNewMessageCompose", stage: "before setSignatureAsync", trace, client: clientInfo() });
-      await new Promise<void>((resolve, reject) =>
-        item.body.setSignatureAsync(sig, { coercionType: Office.CoercionType.Html }, (r) => {
-          mark(`setSignatureAsync -> ${r.status}${r.error ? ` (${r.error.name}: ${r.error.message})` : ""}`);
-          return r.status === Office.AsyncResultStatus.Succeeded ? resolve() : reject(r.error);
-        }),
-      );
-      await setSession(item, SESSION_ID, id).catch(() => undefined);
-      outcome = `tracked ${id}`;
-    }
+    if (s.apiKey && s.trackOnMobile) outcome = await work(s, composeItem());
   } catch (e) {
-    console.error("Email Tracker: mobile compose tracking failed", e);
+    console.error(`Email Tracker: ${handler} failed`, e);
     outcome = `error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300);
   } finally {
     mark(`complete (${outcome})`);
-    sendDiagnostics(s, { handler: "onNewMessageCompose", outcome, trace, client: clientInfo() });
+    sendDiagnostics(s, { handler, outcome, trace, client: clientInfo() });
     event.completed();
   }
 }
 
-/** Outlook mobile (4.2425+): fills in recipients/subject for a message registered at compose time. */
-async function onMessageRecipientsChangedHandler(event: Office.AddinCommands.Event) {
-  if (MOBILE_DISABLED) return event.completed();
-  mark("onMessageRecipientsChanged start");
-  sendDiagnostics(loadSettings(), { handler: "onMessageRecipientsChanged", stage: "start", trace, client: clientInfo() });
-  let outcome = "started";
-  try {
-    const s = loadSettings();
-    const item = composeItem();
+/**
+ * Outlook mobile (Android/iOS 4.2352+): a new message, reply or forward was created.
+ * Mobile can't edit the body (body.setAsync isn't supported there) but it can set the
+ * signature, so the pixel goes in the signature.
+ */
+function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
+  return runMobileHandler(event, "onNewMessageCompose", async (s, item) => {
+    const id = await startMobileTracking(s, item, "onNewMessageCompose");
+    return `tracked ${id}`;
+  });
+}
+
+/** Outlook mobile (4.2425+): fill in recipients/subject; start tracking if not started yet. */
+function onMessageRecipientsChangedHandler(event: Office.AddinCommands.Event) {
+  return runMobileHandler(event, "onMessageRecipientsChanged", async (s, item) => {
+    const [recipients, subject] = await Promise.all([getAllRecipients(item), getSubject(item)]);
+    mark(`recipients=${JSON.stringify(recipients)} subject=${JSON.stringify(subject)}`);
     const id = await getSession(item, SESSION_ID);
-    if (s.apiKey && id) {
-      const [recipients, subject] = await Promise.all([getAllRecipients(item), getSubject(item)]);
-      mark(`recipients=${JSON.stringify(recipients)} subject=${JSON.stringify(subject)}`);
-      // Recipients are usually filled in last, so this is our best estimate of send time on mobile.
-      await updateMessage(s, id, { recipients, subject, sentAt: Date.now() });
-      outcome = `updated ${id}`;
-    } else outcome = id ? "no api key" : "no tracking id on this draft";
-  } catch (e) {
-    console.error("Email Tracker: recipient update failed", e);
-    outcome = `error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300);
-  } finally {
-    sendDiagnostics(loadSettings(), { handler: "onMessageRecipientsChanged", outcome, trace, client: clientInfo() });
-    event.completed();
-  }
+    if (!id) {
+      const newId = await startMobileTracking(s, item, "onMessageRecipientsChanged", { recipients, subject });
+      return `started tracking ${newId} (no compose event fired, e.g. All accounts inbox)`;
+    }
+    // Recipients are usually filled in last, so this is our best estimate of send time on mobile.
+    await updateMessage(s, id, { recipients, subject, sentAt: Date.now() });
+    return `updated ${id}`;
+  });
 }
 
 function pickSignature(s: TrackerSettings, from: string | undefined, stored: string | null | undefined): string {
@@ -189,42 +213,26 @@ function pickSignature(s: TrackerSettings, from: string | undefined, stored: str
 }
 
 /**
- * Outlook mobile (4.2502+) and desktop: the user switched the From account
- * (e.g. composing from a unified inbox). Swap in that account's signature and
- * update the tracked message's sender. The pixel (tracking id) stays the same.
+ * Outlook mobile (4.2502+) and desktop: the user switched the From account.
+ * Swap in that account's signature and update the tracked message's sender.
+ * If the draft isn't tracked yet (no compose event fired), start tracking now.
  */
-async function onMessageFromChangedHandler(event: Office.AddinCommands.Event) {
-  if (MOBILE_DISABLED) return event.completed();
-  mark("onMessageFromChanged start");
-  const s = loadSettings();
-  let outcome = "started";
-  try {
-    const item = composeItem();
+function onMessageFromChangedHandler(event: Office.AddinCommands.Event) {
+  return runMobileHandler(event, "onMessageFromChanged", async (s, item) => {
     const id = await getSession(item, SESSION_ID);
-    if (!s.apiKey || !s.trackOnMobile || !id) {
-      outcome = !id ? "no tracking id on this draft" : "tracking off";
-    } else {
-      const from = await getFromAddress(item);
-      mark(`from ${from}`);
-      const [stored] = await Promise.all([
-        from ? getSignature(s, from).catch(() => null) : Promise.resolve(null),
-        from ? updateMessage(s, id, { sender: from }).catch(() => undefined) : Promise.resolve(undefined),
-      ]);
-      const sig = pickSignature(s, from, stored) + pixelTag(`${apiOrigin(s)}/o/${id}.gif`);
-      await new Promise<void>((resolve, reject) =>
-        item.body.setSignatureAsync(sig, { coercionType: Office.CoercionType.Html }, (r) => {
-          mark(`setSignatureAsync -> ${r.status}`);
-          return r.status === Office.AsyncResultStatus.Succeeded ? resolve() : reject(r.error);
-        }),
-      );
-      outcome = `signature updated for ${from}`;
+    if (!id) {
+      const newId = await startMobileTracking(s, item, "onMessageFromChanged");
+      return `started tracking ${newId} with the new From account's signature`;
     }
-  } catch (e) {
-    outcome = `error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300);
-  } finally {
-    sendDiagnostics(s, { handler: "onMessageFromChanged", outcome, trace, client: clientInfo() });
-    event.completed();
-  }
+    const from = await getFromAddress(item);
+    mark(`from ${from}`);
+    const [stored] = await Promise.all([
+      from ? getSignature(s, from).catch(() => null) : Promise.resolve(null),
+      from ? updateMessage(s, id, { sender: from }).catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+    await setSignature(item, pickSignature(s, from, stored) + pixelTag(`${apiOrigin(s)}/o/${id}.gif`));
+    return `signature updated for ${from}`;
+  });
 }
 
 /** "Track this email" compose button (ExecuteFunction). */
