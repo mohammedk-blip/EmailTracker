@@ -34,6 +34,7 @@ function clientInfo(): Record<string, unknown> {
   try {
     const d = Office.context.diagnostics;
     return {
+      mailbox: Office.context.mailbox?.userProfile?.emailAddress,
       host: d?.host,
       platform: d?.platform,
       version: d?.version,
@@ -97,13 +98,26 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
         sentAt: Date.now(),
         source: "mobile-compose",
       });
-      mark("start body.setSignatureAsync");
+      // Which kind of compose this is (new / reply / forward), for diagnostics.
+      try {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 2000);
+          item.getComposeTypeAsync((r) => {
+            clearTimeout(t);
+            mark(`composeType ${r.status === Office.AsyncResultStatus.Succeeded ? JSON.stringify(r.value) : "unavailable"}`);
+            resolve();
+          });
+        });
+      } catch {
+        mark("composeType threw");
+      }
+      const sig = (s.mobileSignatureHtml || "") + pixelTag(reg.pixelUrl);
+      mark(`start body.setSignatureAsync (${sig.length} chars, custom signature ${s.mobileSignatureHtml ? "set" : "EMPTY"})`);
       await new Promise<void>((resolve, reject) =>
-        item.body.setSignatureAsync(
-          (s.mobileSignatureHtml || "") + pixelTag(reg.pixelUrl),
-          { coercionType: Office.CoercionType.Html },
-          (r) => (r.status === Office.AsyncResultStatus.Succeeded ? resolve() : reject(r.error)),
-        ),
+        item.body.setSignatureAsync(sig, { coercionType: Office.CoercionType.Html }, (r) => {
+          mark(`setSignatureAsync -> ${r.status}${r.error ? ` (${r.error.name}: ${r.error.message})` : ""}`);
+          return r.status === Office.AsyncResultStatus.Succeeded ? resolve() : reject(r.error);
+        }),
       );
       await setSession(item, SESSION_ID, id).catch(() => undefined);
       outcome = `tracked ${id}`;
@@ -120,18 +134,24 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
 
 /** Outlook mobile (4.2425+): fills in recipients/subject for a message registered at compose time. */
 async function onMessageRecipientsChangedHandler(event: Office.AddinCommands.Event) {
+  mark("onMessageRecipientsChanged start");
+  let outcome = "started";
   try {
     const s = loadSettings();
     const item = composeItem();
     const id = await getSession(item, SESSION_ID);
     if (s.apiKey && id) {
       const [recipients, subject] = await Promise.all([getAllRecipients(item), getSubject(item)]);
+      mark(`recipients=${JSON.stringify(recipients)} subject=${JSON.stringify(subject)}`);
       // Recipients are usually filled in last, so this is our best estimate of send time on mobile.
       await updateMessage(s, id, { recipients, subject, sentAt: Date.now() });
-    }
+      outcome = `updated ${id}`;
+    } else outcome = id ? "no api key" : "no tracking id on this draft";
   } catch (e) {
     console.error("Email Tracker: recipient update failed", e);
+    outcome = `error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300);
   } finally {
+    sendDiagnostics(loadSettings(), { handler: "onMessageRecipientsChanged", outcome, trace, client: clientInfo() });
     event.completed();
   }
 }
