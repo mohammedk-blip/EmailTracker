@@ -87,15 +87,15 @@ export function StatusBadge({ m }: { m: TrackedMessage }) {
     case "automated_only":
       return <Badge color="warning" appearance="tint">Automated only</Badge>;
     default:
-      return <Badge color="subtle" appearance="outline">Not opened</Badge>;
+      return <Badge color="informative" appearance="outline">Not opened</Badge>;
   }
 }
 
-const TIERS: Record<Tier, { label: string; color: "danger" | "warning" | "informative" | "subtle" }> = {
+const TIERS: Record<Tier, { label: string; color: "danger" | "warning" | "informative" }> = {
   hot: { label: "Hot", color: "danger" },
   warm: { label: "Warm", color: "warning" },
   cold: { label: "Cold", color: "informative" },
-  none: { label: "No activity", color: "subtle" },
+  none: { label: "No activity", color: "informative" },
 };
 export function TierBadge({ tier }: { tier: Tier }) {
   const t = TIERS[tier];
