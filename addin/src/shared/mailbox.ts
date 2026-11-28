@@ -86,6 +86,8 @@ export function senderEmail(): string | undefined {
 
 export const SESSION_TRACK = "tracker.track"; // "1" | "0"
 export const SESSION_ID = "tracker.id";
+export const SESSION_LINKS = "tracker.links"; // "1" | "0": per-email "track links" override
+export const SESSION_TAG = "tracker.tag"; // deal / campaign label for this email
 
 export async function getSession(item: Compose, key: string): Promise<string | undefined> {
   if (!item.sessionData) return undefined;
@@ -114,5 +116,29 @@ export function notify(item: Compose, key: string, message: string, error = fals
     item.notificationMessages.replaceAsync(key, details);
   } catch {
     /* notifications are best-effort */
+  }
+}
+
+/** Body of the email being read (read mode), as HTML. */
+export function getReadBodyHtml(): Promise<string> {
+  const item = Office.context.mailbox.item as unknown as Office.MessageRead;
+  return wrap<string>("read body.getAsync", (cb) => item.body.getAsync(Office.CoercionType.Html, cb), 8000);
+}
+
+/** True when the open item is being composed (recipient fields are objects with getAsync). */
+export function isComposeMode(): boolean {
+  try {
+    const item = Office.context.mailbox?.item as unknown as { to?: unknown } | null | undefined;
+    return !!item && !!item.to && !Array.isArray(item.to);
+  } catch {
+    return false;
+  }
+}
+
+export function hasItem(): boolean {
+  try {
+    return !!Office.context.mailbox?.item;
+  } catch {
+    return false;
   }
 }

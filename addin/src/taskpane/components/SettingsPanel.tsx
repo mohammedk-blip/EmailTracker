@@ -1,41 +1,40 @@
 import * as React from "react";
 import {
+  Accordion,
+  AccordionHeader,
+  AccordionItem,
+  AccordionPanel,
   Button,
   Field,
   Input,
   MessageBar,
   MessageBarBody,
   Switch,
-  makeStyles,
+  Text,
 } from "@fluentui/react-components";
+import { putSignature, type Account } from "../../shared/api";
 import { inOutlook, saveSettings, type TrackerSettings } from "../../shared/config";
+import { isComposeMode, senderEmail } from "../../shared/mailbox";
 import { MAX_SIGNATURE_CHARS } from "../../shared/signature";
-import { putSignature } from "../../shared/api";
-import { senderEmail } from "../../shared/mailbox";
+import { AccountForm, PushSettings, TeamSettings } from "./AccountSettings";
 import SignatureEditor from "./SignatureEditor";
+import { useCommonStyles } from "./common";
 
-/* global Office */
-
-function isComposing(): boolean {
-  try {
-    const item = Office.context.mailbox?.item as unknown as { to?: unknown } | null | undefined;
-    return !!item && !!item.to && !Array.isArray(item.to);
-  } catch {
-    return false;
-  }
+interface Props {
+  settings: TrackerSettings;
+  onSaved: (s: TrackerSettings) => void;
+  account: Account | null;
+  accountError: string | null;
+  onAccount: (a: Account) => void;
 }
 
-const useStyles = makeStyles({ col: { display: "flex", flexDirection: "column", gap: "12px" } });
-
-const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerSettings) => void }> = ({
-  settings,
-  onSaved,
-}) => {
-  const styles = useStyles();
+const SettingsPanel: React.FC<Props> = ({ settings, onSaved, account, accountError, onAccount }) => {
+  const styles = useCommonStyles();
   const [s, setS] = React.useState<TrackerSettings>(settings);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
   const outlook = React.useMemo(inOutlook, []);
-  const composing = React.useMemo(isComposing, []);
+  const composing = React.useMemo(isComposeMode, []);
+  const me = React.useMemo(() => (outlook ? senderEmail() : undefined), [outlook]);
   const set = <K extends keyof TrackerSettings>(k: K, v: TrackerSettings[K]) => setS((p) => ({ ...p, [k]: v }));
 
   const save = async () => {
@@ -48,61 +47,19 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
       onSaved(clean);
       // Also store this mailbox's mobile signature on the tracker, keyed by address, so the
       // phone can use the right one whichever account an email is sent from.
-      const me = outlook ? senderEmail() : undefined;
       let sigNote = "";
       if (me && clean.apiKey) {
         await putSignature(clean, me, clean.mobileSignatureHtml);
-        sigNote = clean.mobileSignatureHtml ? ` Mobile signature saved for ${me}.` : ` Mobile signature cleared for ${me}.`;
+        sigNote = clean.mobileSignatureHtml ? ` Mobile signature saved for ${me}.` : "";
       }
-      setMsg({
-        ok: true,
-        text: outlook
-          ? `Saved. Settings sync to your other Outlook clients.${sigNote}`
-          : "Saved in this browser only.",
-      });
+      setMsg({ ok: true, text: outlook ? `Saved for this mailbox.${sigNote}` : "Saved in this browser only." });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
     }
   };
 
-  return (
-    <div className={styles.col}>
-      <Field label="Backend URL" hint="Your Cloudflare Worker, e.g. https://outlook-tracker.<you>.workers.dev">
-        <Input value={s.apiUrl} onChange={(_, d) => set("apiUrl", d.value)} />
-      </Field>
-      <Field label="API key">
-        <Input type="password" value={s.apiKey} onChange={(_, d) => set("apiKey", d.value)} />
-      </Field>
-      {!outlook && (
-        <MessageBar intent="info">
-          <MessageBarBody>
-            This dashboard only needs the backend URL and API key, saved in this browser. Tracking options
-            (default on/off, links, mobile) are set from the Email Tracker pane inside Outlook.
-          </MessageBarBody>
-        </MessageBar>
-      )}
-      {outlook && (
-        <>
-      <Switch
-        checked={s.trackByDefault}
-        onChange={(_, d) => set("trackByDefault", d.checked)}
-        label="Track new emails by default"
-      />
-      <Switch checked={s.trackLinks} onChange={(_, d) => set("trackLinks", d.checked)} label="Rewrite links into tracked links" />
-      <Switch
-        checked={s.trackOnMobile}
-        onChange={(_, d) => set("trackOnMobile", d.checked)}
-        label="Track emails written in Outlook mobile (via signature)"
-      />
-      {s.trackOnMobile && (
-        <SignatureEditor
-          value={s.mobileSignatureHtml}
-          onChange={(html) => set("mobileSignatureHtml", html)}
-          canImport={composing}
-        />
-      )}
-        </>
-      )}
+  const saveBar = (
+    <>
       <Button appearance="primary" onClick={save}>
         Save
       </Button>
@@ -111,7 +68,93 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
           <MessageBarBody>{msg.text}</MessageBarBody>
         </MessageBar>
       )}
-    </div>
+    </>
+  );
+
+  return (
+    <Accordion collapsible multiple defaultOpenItems={settings.apiKey ? (outlook ? ["mailbox"] : ["push"]) : ["connection"]}>
+      <AccordionItem value="connection">
+        <AccordionHeader>Connection{account ? ` · ${account.name || account.id} (${account.role})` : ""}</AccordionHeader>
+        <AccordionPanel>
+          <div className={styles.col}>
+            <Field label="Backend URL" hint="Your Cloudflare Worker, e.g. https://outlook-tracker.<you>.workers.dev">
+              <Input value={s.apiUrl} onChange={(_, d) => set("apiUrl", d.value)} />
+            </Field>
+            <Field label="API key" hint="Your personal key. It decides whose emails you see.">
+              <Input type="password" value={s.apiKey} onChange={(_, d) => set("apiKey", d.value)} />
+            </Field>
+            {accountError && settings.apiKey && (
+              <MessageBar intent="error">
+                <MessageBarBody>Couldn't sign in to the tracker: {accountError}</MessageBarBody>
+              </MessageBar>
+            )}
+            {!outlook && (
+              <Text size={200} className={styles.meta}>
+                On this dashboard the URL and key are saved in this browser only.
+              </Text>
+            )}
+            {saveBar}
+          </div>
+        </AccordionPanel>
+      </AccordionItem>
+
+      {outlook && (
+        <AccordionItem value="mailbox">
+          <AccordionHeader>This mailbox{me ? ` · ${me}` : ""}</AccordionHeader>
+          <AccordionPanel>
+            <div className={styles.col}>
+              <Switch checked={s.trackByDefault} onChange={(_, d) => set("trackByDefault", d.checked)} label="Track new emails by default" />
+              <Switch
+                checked={s.trackLinks}
+                onChange={(_, d) => set("trackLinks", d.checked)}
+                label="Track link clicks by default (can be changed per email)"
+              />
+              <Switch
+                checked={s.trackOnMobile}
+                onChange={(_, d) => set("trackOnMobile", d.checked)}
+                label="Track emails written in Outlook mobile (via signature)"
+              />
+              {s.trackOnMobile && (
+                <SignatureEditor value={s.mobileSignatureHtml} onChange={(html) => set("mobileSignatureHtml", html)} canImport={composing} />
+              )}
+              <Switch
+                checked={s.diagnostics !== false}
+                onChange={(_, d) => set("diagnostics", d.checked)}
+                label="Send diagnostic reports (helps troubleshooting; kept 7 days)"
+              />
+              {saveBar}
+            </div>
+          </AccordionPanel>
+        </AccordionItem>
+      )}
+
+      {account && (
+        <AccordionItem value="account">
+          <AccordionHeader>Never-track list, alerts and digest</AccordionHeader>
+          <AccordionPanel>
+            <AccountForm settings={settings} account={account} onSaved={onAccount} />
+          </AccordionPanel>
+        </AccordionItem>
+      )}
+
+      {account && (
+        <AccordionItem value="push">
+          <AccordionHeader>Notifications on this device</AccordionHeader>
+          <AccordionPanel>
+            <PushSettings settings={settings} inOutlook={outlook} />
+          </AccordionPanel>
+        </AccordionItem>
+      )}
+
+      {account?.role === "admin" && (
+        <AccordionItem value="team">
+          <AccordionHeader>Team</AccordionHeader>
+          <AccordionPanel>
+            <TeamSettings settings={settings} account={account} />
+          </AccordionPanel>
+        </AccordionItem>
+      )}
+    </Accordion>
   );
 };
 

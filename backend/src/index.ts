@@ -506,7 +506,12 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext, user: Us
   const [root, a, b] = seg;
   const m = req.method;
 
-  if (root === "me" && seg.length === 1) return handleMe(req, env, user);
+  if (root === "me" && seg.length === 1) {
+    const res = await handleMe(req, env, user);
+    if (!res.ok) return res;
+    // Tell the client which origins carry its pixels (backend + any custom tracking domains).
+    return json({ ...((await res.json()) as object), trackingOrigins: allTrackingOrigins(env, url.origin) });
+  }
   if (root === "users" && seg.length <= 3) return handleUsers(req, env, user, a, b);
 
   if (root === "messages") {

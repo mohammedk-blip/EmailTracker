@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   appendPixel,
   extractLinks,
+  extractTrackingIds,
   generateTrackingId,
   rewriteLinks,
   signatureToHtml,
@@ -76,5 +77,27 @@ describe("signatureToHtml", () => {
   it("leaves real HTML alone and handles empty input", () => {
     expect(signatureToHtml("<b>Mo</b><br>X")).toBe("<b>Mo</b><br>X");
     expect(signatureToHtml("   ")).toBe("");
+  });
+});
+
+describe("extractTrackingIds / multiple tracking origins", () => {
+  const CUSTOM = "https://t.example.com";
+  const html =
+    `<p>Hi</p><img src="${API}/o/aaaaaaaaaaaaaaaa1.gif" width="1">` +
+    `<div>quoted <img alt="" src='${CUSTOM}/o/bbbbbbbbbbbbbbbb2.gif'></div>` +
+    `<img src="${API}/o/aaaaaaaaaaaaaaaa1.gif"><img src="https://other.example/o/cccccccccccccccc3.gif">`;
+
+  it("finds our ids across origins, in order, without duplicates", () => {
+    expect(extractTrackingIds(html, [API, CUSTOM])).toEqual(["aaaaaaaaaaaaaaaa1", "bbbbbbbbbbbbbbbb2"]);
+    expect(extractTrackingIds(html, API)).toEqual(["aaaaaaaaaaaaaaaa1"]);
+  });
+
+  it("strips pixels and skips tracked links for every own origin", () => {
+    const out = stripTrackingPixels(html, [API, CUSTOM]);
+    expect(out).not.toContain("/o/aaaa");
+    expect(out).not.toContain("/o/bbbb");
+    expect(out).toContain("other.example/o/cccc");
+    const links = `<a href="${CUSTOM}/l/x?u=1">t</a><a href="https://real.example/page">r</a>`;
+    expect(extractLinks(links, [API, CUSTOM])).toEqual(["https://real.example/page"]);
   });
 });

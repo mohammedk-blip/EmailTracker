@@ -5,6 +5,11 @@ declare const __TRACKER_API_URL__: string;
 export const DEFAULT_API_URL: string =
   typeof __TRACKER_API_URL__ === "string" && __TRACKER_API_URL__ ? __TRACKER_API_URL__ : "http://localhost:8787";
 
+/** Where the standalone dashboard lives (same host as the add-in). */
+declare const __ADDIN_PUBLIC_URL__: string;
+export const DEFAULT_DASHBOARD_URL: string =
+  (typeof __ADDIN_PUBLIC_URL__ === "string" && __ADDIN_PUBLIC_URL__ ? __ADDIN_PUBLIC_URL__ : "https://localhost:3000/") + "dashboard.html";
+
 export interface TrackerSettings {
   apiUrl: string;
   apiKey: string;
@@ -16,6 +21,10 @@ export interface TrackerSettings {
   trackOnMobile: boolean;
   /** Outlook mobile replaces the signature, so the user's own signature (HTML) goes here. */
   mobileSignatureHtml: string;
+  /** Extra origins used for pixels (custom tracking domains), learnt from the backend. */
+  trackingOrigins?: string[];
+  /** Send diagnostic reports from event handlers (default on while the add-in is being tested). */
+  diagnostics?: boolean;
 }
 
 export const DEFAULT_SETTINGS: TrackerSettings = {
@@ -75,4 +84,10 @@ export function saveSettings(s: TrackerSettings): Promise<void> {
 
 export function apiOrigin(s: TrackerSettings): string {
   return s.apiUrl.replace(/\/+$/, "");
+}
+
+/** Every origin whose /o/ and /l/ URLs are ours: the backend plus any custom tracking domains. */
+export function ownOrigins(s: TrackerSettings, extra: string[] = []): string[] {
+  const all = [apiOrigin(s), ...(s.trackingOrigins ?? []), ...extra].map((o) => o.replace(/\/+$/, "")).filter(Boolean);
+  return all.filter((o, i) => all.indexOf(o) === i);
 }

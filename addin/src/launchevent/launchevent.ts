@@ -27,6 +27,9 @@ import {
 } from "../shared/mailbox";
 
 const NOTICE = "trackerNotice";
+/** sessionData marker: this draft has a never-track recipient, so it carries no pixel. */
+const BLOCKED = "blocked";
+const trackedId = (v: string | undefined) => (v && v !== BLOCKED ? v : undefined);
 
 /**
  * Safety switch: when true, the mobile handlers (iOS/Android) return immediately
@@ -115,6 +118,13 @@ async function startMobileTracking(
     sentAt: Date.now(),
     source: "mobile-compose",
   });
+  if (reg.tracked === false) {
+    // A recipient is on the never-track list: keep the signature, add no pixel.
+    mark(`never-track: ${(reg.matched ?? []).join(", ")}`);
+    await setSignature(item, pickSignature(s, from, reg.signature));
+    await setSession(item, SESSION_ID, BLOCKED).catch(() => undefined);
+    return BLOCKED;
+  }
   // Which kind of compose this is (new / reply / forward), for diagnostics.
   try {
     await new Promise<void>((resolve) => {
@@ -177,7 +187,7 @@ async function runMobileHandler(
 function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
   return runMobileHandler(event, "onNewMessageCompose", async (s, item) => {
     const id = await startMobileTracking(s, item, "onNewMessageCompose");
-    return `tracked ${id}`;
+    return id === BLOCKED ? "not tracked (never-track list)" : `tracked ${id}`;
   });
 }
 
@@ -186,13 +196,22 @@ function onMessageRecipientsChangedHandler(event: Office.AddinCommands.Event) {
   return runMobileHandler(event, "onMessageRecipientsChanged", async (s, item) => {
     const [recipients, subject] = await Promise.all([getAllRecipients(item), getSubject(item)]);
     mark(`recipients=${JSON.stringify(recipients)} subject=${JSON.stringify(subject)}`);
-    const id = await getSession(item, SESSION_ID);
+    const id = trackedId(await getSession(item, SESSION_ID));
     if (!id) {
+      // Not tracked yet (no compose event fired, e.g. All accounts inbox) or previously blocked
+      // by the never-track list: (re)evaluate with the current recipients.
       const newId = await startMobileTracking(s, item, "onMessageRecipientsChanged", { recipients, subject });
-      return `started tracking ${newId} (no compose event fired, e.g. All accounts inbox)`;
+      return newId === BLOCKED ? "not tracked (never-track list)" : `started tracking ${newId}`;
     }
     // Recipients are usually filled in last, so this is our best estimate of send time on mobile.
-    await updateMessage(s, id, { recipients, subject, sentAt: Date.now() });
+    const r = await updateMessage(s, id, { recipients, subject, sentAt: Date.now() });
+    if (r.tracked === false) {
+      // A never-track recipient was added: the backend dropped the message; remove the pixel.
+      const from = await getFromAddress(item);
+      await setSignature(item, pickSignature(s, from, from ? await getSignature(s, from).catch(() => null) : null));
+      await setSession(item, SESSION_ID, BLOCKED).catch(() => undefined);
+      return "tracking removed (never-track list)";
+    }
     return `updated ${id}`;
   });
 }
@@ -219,18 +238,20 @@ function pickSignature(s: TrackerSettings, from: string | undefined, stored: str
  */
 function onMessageFromChangedHandler(event: Office.AddinCommands.Event) {
   return runMobileHandler(event, "onMessageFromChanged", async (s, item) => {
-    const id = await getSession(item, SESSION_ID);
-    if (!id) {
+    const raw = await getSession(item, SESSION_ID);
+    const id = trackedId(raw);
+    if (!id && raw !== BLOCKED) {
       const newId = await startMobileTracking(s, item, "onMessageFromChanged");
-      return `started tracking ${newId} with the new From account's signature`;
+      return newId === BLOCKED ? "not tracked (never-track list)" : `started tracking ${newId} with the new From account's signature`;
     }
     const from = await getFromAddress(item);
     mark(`from ${from}`);
     const [stored] = await Promise.all([
       from ? getSignature(s, from).catch(() => null) : Promise.resolve(null),
-      from ? updateMessage(s, id, { sender: from }).catch(() => undefined) : Promise.resolve(undefined),
+      from && id ? updateMessage(s, id, { sender: from }).catch(() => undefined) : Promise.resolve(undefined),
     ]);
-    await setSignature(item, pickSignature(s, from, stored) + pixelTag(`${apiOrigin(s)}/o/${id}.gif`));
+    // A blocked draft gets the new account's signature too, still without a pixel.
+    await setSignature(item, pickSignature(s, from, stored) + (id ? pixelTag(`${apiOrigin(s)}/o/${id}.gif`) : ""));
     return `signature updated for ${from}`;
   });
 }

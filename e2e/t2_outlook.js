@@ -1,0 +1,109 @@
+const { chromium, A, B, KEY, check, api, open, runHandler, SETTINGS, summary } = require('./lib');
+const pixelIds = (html) => [...html.matchAll(/localhost:8787\/o\/([A-Za-z0-9_-]+)\.gif/g)].map((m) => m[1]);
+(async () => {
+  const browser = await chromium.launch();
+  const TO = ['x@buyer-x.com', 'y@buyer-y.com', 'z@regulator.gov'];
+
+  // ---- S3: compose pane
+  let { page, errors } = await open(browser, `${A}/taskpane.html`, 'compose', { settings: SETTINGS, to: TO, subject: 'Falcon teaser' });
+  await page.getByText('Track this email when sent').waitFor({ timeout: 15000 });
+  check('compose: "This email" tab is selected with the tracking switch', true);
+  const tagBox = page.getByRole('combobox', { name: 'Deal / tag' });
+  await tagBox.click();
+  await page.getByRole('option', { name: 'Project Falcon' }).click();
+  await page.getByText('Track link clicks in this email').click();
+  await page.waitForTimeout(300);
+  let sess = await page.evaluate(() => window.__session);
+  check('tag and per-email link switch are stored on the draft', sess['tracker.tag'] === 'Project Falcon' && sess['tracker.links'] === '1', JSON.stringify(sess));
+
+  // Individual sends (z@regulator.gov is on the never-track list)
+  await page.getByRole('button', { name: 'Create individual drafts…' }).click();
+  await page.getByText(/This opens 3 new drafts/).waitFor({ timeout: 8000 });
+  await page.getByRole('button', { name: 'Open 3 drafts' }).click();
+  await page.getByText(/2 individual drafts opened/).waitFor({ timeout: 15000 });
+  const forms = await page.evaluate(() => window.__forms);
+  const note = await page.locator('body').innerText();
+  check('individual: one draft per trackable recipient', forms.length === 2 && forms[0].toRecipients[0] === 'x@buyer-x.com' && forms[1].toRecipients[0] === 'y@buyer-y.com', JSON.stringify(forms.map((f) => f.toRecipients)));
+  check('individual: never-track recipient is skipped and reported', note.includes('Skipped (never-track list): z@regulator.gov'));
+  const ids = forms.map((f) => pixelIds(f.htmlBody));
+  check('individual: each draft has its own single pixel', ids[0].length === 1 && ids[1].length === 1 && ids[0][0] !== ids[1][0], JSON.stringify(ids));
+  check('individual: links are tracked per recipient', forms[0].htmlBody.includes(`/l/${ids[0][0]}?u=`) && forms[1].htmlBody.includes(`/l/${ids[1][0]}?u=`));
+  check('individual: copies stay hidden until sent', !api('/messages?limit=50').messages.some((m) => ids.flat().includes(m.id)));
+  await page.screenshot({ path: 'compose.png', fullPage: true });
+  check('compose pane: no page errors', errors.length === 0, errors.join(' | '));
+  await page.context().close();
+
+  // ---- S4: on-send inside one of the individual drafts keeps its id
+  ({ page, errors } = await open(browser, `${A}/commands.html`, 'compose', { settings: SETTINGS, to: ['x@buyer-x.com'], subject: 'Falcon teaser', body: forms[0].htmlBody }));
+  await page.waitForFunction(() => window.__h && window.__h.onMessageSendHandler);
+  let r = await runHandler(page, 'onMessageSendHandler');
+  let body = await page.evaluate(() => window.__body);
+  check('on-send (individual draft): completes and allows the send', r.completed && r.opts && r.opts.allowEvent === true, JSON.stringify(r));
+  check('on-send (individual draft): keeps the pre-registered pixel, exactly one', JSON.stringify(pixelIds(body)) === JSON.stringify(ids[0]), JSON.stringify(pixelIds(body)));
+  const sent = api(`/messages/${ids[0][0]}`);
+  check('on-send (individual draft): confirmed as sent, tagged, individual', sent.state === 'sent' && sent.tag === 'Project Falcon' && sent.source === 'individual' && sent.recipients[0] === 'x@buyer-x.com', JSON.stringify(sent).slice(0, 200));
+  await page.context().close();
+
+  // ---- S5: normal on-send, then with a never-track recipient
+  ({ page } = await open(browser, `${A}/commands.html`, 'compose', { settings: SETTINGS, to: ['new@buyer-n.com'], subject: 'Plain send' }));
+  await page.waitForFunction(() => window.__h && window.__h.onMessageSendHandler);
+  await page.evaluate(() => { window.__session['tracker.tag'] = 'Deal Two'; });
+  r = await runHandler(page, 'onMessageSendHandler');
+  body = await page.evaluate(() => window.__body);
+  const nid = pixelIds(body)[0];
+  const plain = nid ? api(`/messages/${nid}`) : {};
+  check('on-send: adds a pixel, registers with tag, leaves links alone by default', r.completed && !!nid && plain.tag === 'Deal Two' && plain.sender === 'mo@example.com' && !body.includes('/l/'), JSON.stringify(plain).slice(0, 160));
+  await page.context().close();
+
+  ({ page } = await open(browser, `${A}/commands.html`, 'compose', { settings: SETTINGS, to: ['buyer@ok.com', 'Counsel@LawFirm.com'], subject: 'To counsel' }));
+  await page.waitForFunction(() => window.__h && window.__h.onMessageSendHandler);
+  const before = api('/messages?limit=100').messages.length;
+  r = await runHandler(page, 'onMessageSendHandler');
+  body = await page.evaluate(() => window.__body);
+  check('on-send (never-track recipient): sends with no pixel and stores nothing', r.completed && r.opts.allowEvent === true && pixelIds(body).length === 0 && api('/messages?limit=100').messages.length === before, body.slice(0, 200));
+  await page.context().close();
+
+  // ---- S6: read pane (an email in Sent Items)
+  const readBody = `<html><body><p>Hi</p><img src="${B}/o/seedmsgA000000000001.gif" width="1" height="1"></body></html>`;
+  ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'read', { settings: SETTINGS, body: readBody }));
+  await page.getByText('Project Falcon teaser - Buyer A').first().waitFor({ timeout: 15000 });
+  let t = (await page.locator('body').innerText()).replace(/\s+/g, ' ');
+  check('read pane: shows this email\'s status and events', t.includes('Clicked') && t.includes('To a@buyer-a.com') && t.includes('https://example.com/dataroom') && t.includes('Human · high confidence'), t.slice(0, 300));
+  await page.screenshot({ path: 'read.png', fullPage: true });
+  // pinned pane: user selects an untracked email
+  await page.evaluate(() => { window.__body = '<html><body>nothing</body></html>'; window.__itemChanged({ type: 'itemChanged' }); });
+  await page.getByText("This email isn't tracked").waitFor({ timeout: 8000 });
+  check('read pane: follows the selected email when pinned', true);
+  // pinned pane: no email selected
+  await page.evaluate(() => { window.Office.context.mailbox.item = null; window.__itemChanged({ type: 'itemChanged' }); });
+  await page.getByText('Falcon update to two people').first().waitFor({ timeout: 8000 });
+  check('read pane: falls back to the list when nothing is selected', !(await page.getByRole('tab', { name: 'This email' }).count()));
+  check('read pane: no page errors', errors.length === 0, errors.join(' | '));
+  await page.context().close();
+
+  // ---- S7: mobile (iOS) handlers with the never-track list
+  ({ page } = await open(browser, `${A}/commands.html`, 'ios', { settings: SETTINGS, to: [], subject: '' }));
+  await page.waitForFunction(() => window.__h && window.__h.onNewMessageComposeHandler);
+  r = await runHandler(page, 'onNewMessageComposeHandler');
+  let sig = await page.evaluate(() => window.__sig);
+  const mid = pixelIds(sig[0] || '')[0];
+  check('mobile: new mail sets signature with pixel', r.completed && sig.length === 1 && !!mid && sig[0].startsWith('<b>Mo</b>'), JSON.stringify(sig).slice(0, 200));
+  // a normal recipient is added
+  await page.evaluate(() => { window.Office.context.mailbox.item.to.getAsync = (cb) => setTimeout(() => cb({ status: 'succeeded', value: [{ emailAddress: 'ok@buyer.com' }] }), 3); });
+  await runHandler(page, 'onMessageRecipientsChangedHandler');
+  check('mobile: recipients are filled in', api(`/messages/${mid}`).recipients[0] === 'ok@buyer.com');
+  // a never-track recipient is added
+  await page.evaluate(() => { window.Office.context.mailbox.item.to.getAsync = (cb) => setTimeout(() => cb({ status: 'succeeded', value: [{ emailAddress: 'ok@buyer.com' }, { emailAddress: 'someone@regulator.gov' }] }), 3); });
+  await runHandler(page, 'onMessageRecipientsChangedHandler');
+  sig = await page.evaluate(() => window.__sig);
+  sess = await page.evaluate(() => window.__session);
+  check('mobile: never-track recipient removes the pixel and the record', sig.length === 2 && pixelIds(sig[1]).length === 0 && sig[1].includes('<b>Mo</b>') && sess['tracker.id'] === 'blocked' && api(`/messages/${mid}`).error === 'not_found', JSON.stringify({ sig: sig[1], sess }));
+  // the blocked recipient is removed again
+  await page.evaluate(() => { window.Office.context.mailbox.item.to.getAsync = (cb) => setTimeout(() => cb({ status: 'succeeded', value: [{ emailAddress: 'ok@buyer.com' }] }), 3); });
+  await runHandler(page, 'onMessageRecipientsChangedHandler');
+  sig = await page.evaluate(() => window.__sig);
+  const mid2 = pixelIds(sig[2] || '')[0];
+  check('mobile: tracking resumes when the blocked recipient is removed', !!mid2 && api(`/messages/${mid2}`).recipients[0] === 'ok@buyer.com', JSON.stringify(sig[2] || '').slice(0, 120));
+  await browser.close();
+  process.exit(summary() ? 1 : 0);
+})().catch((e) => { console.error('CRASH', e); process.exit(2); });

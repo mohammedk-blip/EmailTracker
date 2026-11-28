@@ -28,15 +28,29 @@ export function pixelTag(pixelUrl: string): string {
   );
 }
 
+const asList = (o: string | string[]) => (Array.isArray(o) ? o : [o]).map((x) => x.replace(/\/+$/, "")).filter(Boolean);
+
+function pixelRegExp(origins: string | string[]): RegExp {
+  const alt = asList(origins).map(escapeRegExp).join("|");
+  return new RegExp(`<img\\b[^>]*\\bsrc\\s*=\\s*["']?(?:${alt})/o/([A-Za-z0-9_-]+)\\.gif[^>]*>`, "gi");
+}
+
 /**
- * Removes every tracking pixel from this backend that is already in the body.
+ * Removes every tracking pixel of ours that is already in the body.
  * Replies and forwards quote earlier tracked mail; without this, the new
  * recipient opening the reply would be recorded as an open of the old message.
  */
-export function stripTrackingPixels(html: string, backendOrigin: string): string {
-  const origin = escapeRegExp(backendOrigin.replace(/\/+$/, ""));
-  const re = new RegExp(`<img\\b[^>]*\\bsrc\\s*=\\s*["']?${origin}/o/[A-Za-z0-9_-]+\\.gif[^>]*>`, "gi");
-  return html.replace(re, "");
+export function stripTrackingPixels(html: string, origins: string | string[]): string {
+  return html.replace(pixelRegExp(origins), "");
+}
+
+/** Tracking ids of our pixels found in the body, in document order, without duplicates. */
+export function extractTrackingIds(html: string, origins: string | string[]): string[] {
+  const out: string[] = [];
+  const re = pixelRegExp(origins);
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) if (out.indexOf(m[1]) === -1) out.push(m[1]);
+  return out;
 }
 
 /** Appends the pixel just before </body> (or at the end if there is no body tag). */
@@ -61,15 +75,15 @@ function encodeAttr(s: string): string {
 const HREF_RE = /(<a\b[^>]*?\bhref\s*=\s*)(["'])(.*?)\2/gi;
 
 /** Returns the distinct http(s) link targets in the body, excluding links already tracked. */
-export function extractLinks(html: string, backendOrigin: string): string[] {
-  const origin = backendOrigin.replace(/\/+$/, "");
+export function extractLinks(html: string, origins: string | string[]): string[] {
+  const own = asList(origins);
   const out: string[] = [];
   const re = new RegExp(HREF_RE.source, "gi");
   let m: RegExpExecArray | null;
   while ((m = re.exec(html)) !== null) {
     const url = decodeEntities(m[3].trim());
     if (!/^https?:\/\//i.test(url)) continue;
-    if (url.indexOf(origin + "/") === 0) continue;
+    if (own.some((o) => url.indexOf(o + "/") === 0)) continue;
     if (out.indexOf(url) === -1) out.push(url);
   }
   return out;

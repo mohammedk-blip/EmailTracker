@@ -6,3 +6,6 @@ dist/
 .DS_Store
 addin/.env
 secrets.local.txt
+e2e/member.key
+e2e/*.png
+backup-*.sql

@@ -55,7 +55,8 @@ module.exports = async (env, options) => {
         {
           test: /\.html$/,
           exclude: /node_modules/,
-          use: "html-loader",
+          // sources: false = leave href/src attributes alone (the manifest and icons are copied as files).
+          use: { loader: "html-loader", options: { sources: false } },
         },
         {
           test: /\.(png|jpg|jpeg|ttf|woff|woff2|gif|ico)$/,
@@ -84,6 +85,9 @@ module.exports = async (env, options) => {
             from: "assets/*",
             to: "assets/[name][ext][query]",
           },
+          // Dashboard as an installable web app with push notifications.
+          { from: "src/dashboard/sw.js", to: "sw.js" },
+          { from: "src/dashboard/manifest.webmanifest", to: "manifest.webmanifest" },
           {
             from: "manifest*.xml",
             to: "[name]" + "[ext]",
@@ -104,6 +108,7 @@ module.exports = async (env, options) => {
       }),
       new webpack.DefinePlugin({
         __TRACKER_API_URL__: JSON.stringify(trackerApiUrl),
+        __ADDIN_PUBLIC_URL__: JSON.stringify(dev ? urlDev : urlProd),
       }),
       new webpack.ProvidePlugin({
         Promise: ["es6-promise", "Promise"],

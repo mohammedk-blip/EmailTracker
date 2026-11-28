@@ -1,48 +1,98 @@
 import * as React from "react";
 import { makeStyles, Tab, TabList, Text, tokens } from "@fluentui/react-components";
-import { inOutlook, loadSettings, type TrackerSettings } from "../../shared/config";
+import { getMe, type Account } from "../../shared/api";
+import { apiOrigin, inOutlook, loadSettings, saveSettings, type TrackerSettings } from "../../shared/config";
+import { hasItem, isComposeMode } from "../../shared/mailbox";
 import ComposePanel from "./ComposePanel";
-import TrackedList from "./TrackedList";
+import DealsPanel from "./DealsPanel";
+import DigestPanel from "./DigestPanel";
+import ReadPanel from "./ReadPanel";
 import SettingsPanel from "./SettingsPanel";
+import TrackedList from "./TrackedList";
 
-/* global Office */
+/* global Office, window */
 
 const useStyles = makeStyles({
   root: { minHeight: "100vh", padding: "12px", boxSizing: "border-box", fontFamily: tokens.fontFamilyBase },
   dashboard: { maxWidth: "760px", margin: "0 auto" },
   title: { fontSize: tokens.fontSizeBase500, fontWeight: tokens.fontWeightSemibold, margin: "0 0 4px" },
   sub: { color: tokens.colorNeutralForeground3, display: "block", marginBottom: "8px" },
+  tabs: { overflowX: "auto" },
   body: { marginTop: "12px" },
 });
 
-/** In compose mode the recipient fields are objects with getAsync; in read mode they're arrays. */
-function isComposeMode(): boolean {
+type TabId = "email" | "list" | "deals" | "digest" | "settings";
+
+/** Dashboard links from notifications: #digest, #m=<tracking id>. */
+function readHash(): { tab?: TabId; ids?: string[] } {
   try {
-    const item = Office.context.mailbox?.item as unknown as { to?: unknown } | null | undefined;
-    return !!item && !!item.to && !Array.isArray(item.to);
+    const h = window.location.hash.replace(/^#/, "");
+    if (h === "digest") return { tab: "digest" };
+    const m = /^m=([A-Za-z0-9_,-]+)$/.exec(h);
+    if (m) return { tab: "list", ids: m[1].split(",") };
   } catch {
-    return false;
+    /* ignore */
   }
+  return {};
 }
 
 const App: React.FC = () => {
   const styles = useStyles();
   const outlook = React.useMemo(inOutlook, []);
+  const initial = React.useMemo(readHash, []);
   const [settings, setSettings] = React.useState<TrackerSettings>(() => loadSettings());
+  const [account, setAccount] = React.useState<Account | null>(null);
+  const [accountError, setAccountError] = React.useState<string | null>(null);
   const [compose, setCompose] = React.useState<boolean>(isComposeMode);
+  const [item, setItem] = React.useState<boolean>(() => outlook && hasItem());
   // Bumped whenever the selected email changes, so per-email panels reload.
   const [itemKey, setItemKey] = React.useState(0);
-  const [tab, setTab] = React.useState<string>(settings.apiKey ? (compose ? "email" : "list") : "settings");
+  const [focusIds, setFocusIds] = React.useState<string[] | undefined>(initial.ids);
+  const [tab, setTab] = React.useState<TabId>(
+    !settings.apiKey ? "settings" : initial.tab ?? (outlook && hasItem() ? "email" : "list"),
+  );
+
+  // Who am I on the tracker (role, never-track list, alert preferences)?
+  React.useEffect(() => {
+    if (!settings.apiKey) {
+      setAccount(null);
+      return;
+    }
+    let cancelled = false;
+    getMe(settings)
+      .then((a) => {
+        if (cancelled) return;
+        setAccount(a);
+        setAccountError(null);
+        // Remember custom tracking domains so the on-send step recognises its own pixels.
+        const extra = ((a as Account & { trackingOrigins?: string[] }).trackingOrigins ?? []).filter((o) => o !== apiOrigin(settings));
+        if (outlook && extra.join() !== (settings.trackingOrigins ?? []).join()) {
+          const next = { ...settings, trackingOrigins: extra };
+          saveSettings(next).then(() => setSettings(next)).catch(() => undefined);
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setAccount(null);
+        setAccountError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.apiKey, settings.apiUrl]);
 
   // Pinned task pane: Outlook keeps the pane open while the user moves between
   // emails (or selects none) and fires ItemChanged; mailbox.item may then be null.
   React.useEffect(() => {
-    if (!outlook) return;
+    if (!outlook) return undefined;
     const onItemChanged = () => {
       const c = isComposeMode();
+      const has = hasItem();
       setCompose(c);
+      setItem(has);
       setItemKey((k) => k + 1);
-      if (!c) setTab((t) => (t === "email" ? "list" : t));
+      if (!has) setTab((t) => (t === "email" ? "list" : t));
     };
     try {
       Office.context.mailbox.addHandlerAsync(Office.EventType.ItemChanged, onItemChanged);
@@ -66,15 +116,24 @@ const App: React.FC = () => {
           Dashboard: bookmark this page or add it to your phone's home screen.
         </Text>
       )}
-      <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(String(d.value))} size="small">
-        {outlook && compose && <Tab value="email">This email</Tab>}
-        <Tab value="list">Tracked emails</Tab>
-        <Tab value="settings">Settings</Tab>
-      </TabList>
+      <div className={styles.tabs}>
+        <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as TabId)} size="small">
+          {outlook && item && <Tab value="email">This email</Tab>}
+          <Tab value="list">Emails</Tab>
+          <Tab value="deals">Deals</Tab>
+          <Tab value="digest">Digest</Tab>
+          <Tab value="settings">Settings</Tab>
+        </TabList>
+      </div>
       <div className={styles.body}>
-        {tab === "email" && outlook && compose && <ComposePanel key={itemKey} settings={settings} />}
-        {tab === "list" && <TrackedList settings={settings} />}
-        {tab === "settings" && <SettingsPanel settings={settings} onSaved={setSettings} />}
+        {tab === "email" && outlook && item && compose && <ComposePanel key={itemKey} settings={settings} />}
+        {tab === "email" && outlook && item && !compose && <ReadPanel key={itemKey} settings={settings} />}
+        {tab === "list" && <TrackedList settings={settings} focusIds={focusIds} onClearFocus={() => setFocusIds(undefined)} />}
+        {tab === "deals" && <DealsPanel settings={settings} />}
+        {tab === "digest" && <DigestPanel settings={settings} />}
+        {tab === "settings" && (
+          <SettingsPanel settings={settings} onSaved={setSettings} account={account} accountError={accountError} onAccount={setAccount} />
+        )}
       </div>
     </div>
   );

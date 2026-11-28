@@ -1,0 +1,14 @@
+{
+  "name": "Email Tracker",
+  "short_name": "Tracker",
+  "description": "Opens and clicks for the emails you send from Outlook.",
+  "start_url": "dashboard.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0f6cbd",
+  "icons": [
+    { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
