@@ -5,7 +5,9 @@
 set -u
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
-[ -f backend/.dev.vars ] || printf 'API_KEY=local-owner-key-0000000000000000\nLINK_SIGNING_SECRET=local-link-secret\nALLOWED_ORIGINS=http://localhost:3000\nSENDER_MATCH=off\n' > backend/.dev.vars
+[ -f backend/.dev.vars ] || printf 'API_KEY=local-owner-key-0000000000000000\nLINK_SIGNING_SECRET=local-link-secret\nALLOWED_ORIGINS=http://localhost:3000\nSENDER_MATCH=off\nMS_CLIENT_ID=\n' > backend/.dev.vars
+# The local suite expects Microsoft sign-in to be off (the live ID in wrangler.jsonc must not leak in).
+grep -q '^MS_CLIENT_ID=' backend/.dev.vars || printf 'MS_CLIENT_ID=\n' >> backend/.dev.vars
 free() { lsof -ti "tcp:$1" -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null; }
 free 8787; free 3000
 trap 'free 8787; free 3000' EXIT
