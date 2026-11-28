@@ -136,7 +136,7 @@ const SettingsPanel: React.FC<Props> = ({ settings, onSaved, account, accountErr
                 {session && account ? (
                   <>
                     <Text size={200}>
-                      Signed in with Microsoft as {account.email ?? account.name}.{" "}
+                      Signed in with Microsoft as {(me ?? account.email ?? account.name).toLowerCase()}.{" "}
                       {outlook ? "This applies to this mailbox in every Outlook app." : "This applies to this browser."}
                     </Text>
                     <div className={styles.row}>
