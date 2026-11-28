@@ -6,10 +6,22 @@ import {
   MessageBar,
   MessageBarBody,
   Switch,
-  Textarea,
   makeStyles,
 } from "@fluentui/react-components";
 import { inOutlook, saveSettings, type TrackerSettings } from "../../shared/config";
+import { MAX_SIGNATURE_CHARS } from "../../shared/signature";
+import SignatureEditor from "./SignatureEditor";
+
+/* global Office */
+
+function isComposing(): boolean {
+  try {
+    const item = Office.context.mailbox?.item as unknown as { to?: unknown } | null | undefined;
+    return !!item && !!item.to && !Array.isArray(item.to);
+  } catch {
+    return false;
+  }
+}
 
 const useStyles = makeStyles({ col: { display: "flex", flexDirection: "column", gap: "12px" } });
 
@@ -21,12 +33,15 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
   const [s, setS] = React.useState<TrackerSettings>(settings);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
   const outlook = React.useMemo(inOutlook, []);
+  const composing = React.useMemo(isComposing, []);
   const set = <K extends keyof TrackerSettings>(k: K, v: TrackerSettings[K]) => setS((p) => ({ ...p, [k]: v }));
 
   const save = async () => {
     try {
       const clean = { ...s, apiUrl: s.apiUrl.trim().replace(/\/+$/, ""), apiKey: s.apiKey.trim() };
       if (!/^https?:\/\//.test(clean.apiUrl)) throw new Error("Backend URL must start with https://");
+      if (clean.mobileSignatureHtml.length > MAX_SIGNATURE_CHARS)
+        throw new Error(`Mobile signature is too large (${clean.mobileSignatureHtml.length} characters; limit ${MAX_SIGNATURE_CHARS}).`);
       await saveSettings(clean);
       onSaved(clean);
       setMsg({
@@ -70,12 +85,11 @@ const SettingsPanel: React.FC<{ settings: TrackerSettings; onSaved: (s: TrackerS
         label="Track emails written in Outlook mobile (via signature)"
       />
       {s.trackOnMobile && (
-        <Field
-          label="Mobile signature"
-          hint="Outlook mobile replaces your signature with the tracker's, so put your own mobile signature here. Type it line by line (or paste HTML)."
-        >
-          <Textarea value={s.mobileSignatureHtml} onChange={(_, d) => set("mobileSignatureHtml", d.value)} rows={3} />
-        </Field>
+        <SignatureEditor
+          value={s.mobileSignatureHtml}
+          onChange={(html) => set("mobileSignatureHtml", html)}
+          canImport={composing}
+        />
       )}
         </>
       )}

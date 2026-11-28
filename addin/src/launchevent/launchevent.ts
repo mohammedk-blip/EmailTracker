@@ -27,6 +27,13 @@ import {
 
 const NOTICE = "trackerNotice";
 
+/**
+ * Safety switch: when true, the mobile handlers (iOS/Android) return immediately
+ * without touching the email, the signature or the network. Turned on while
+ * investigating reports of Outlook mobile crashing.
+ */
+const MOBILE_DISABLED = true;
+
 /** Hard limit for the whole on-send handler; after this the email is sent untracked. */
 const ONSEND_BUDGET_MS = 15000;
 
@@ -83,6 +90,7 @@ async function onMessageSendHandler(event: Office.AddinCommands.Event) {
  * signature. The message is registered now; send time is unknown on mobile.
  */
 async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
+  if (MOBILE_DISABLED) return event.completed();
   mark("onNewMessageCompose start");
   const s = loadSettings();
   let outcome = !s.apiKey ? "no api key" : !s.trackOnMobile ? "mobile tracking is off in Settings" : "started";
@@ -134,6 +142,7 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
 
 /** Outlook mobile (4.2425+): fills in recipients/subject for a message registered at compose time. */
 async function onMessageRecipientsChangedHandler(event: Office.AddinCommands.Event) {
+  if (MOBILE_DISABLED) return event.completed();
   mark("onMessageRecipientsChanged start");
   let outcome = "started";
   try {
@@ -183,7 +192,8 @@ Office.actions.associate("trackThisEmail", trackThisEmail);
 // Diagnostics: report that the event runtime loaded at all. (Classic Outlook on
 // Windows never calls Office.onReady in its JS-only runtime, so this is silent there.)
 try {
-  Office.onReady(() => {
+  Office.onReady((info) => {
+    if (MOBILE_DISABLED && (info?.platform === Office.PlatformType.iOS || info?.platform === Office.PlatformType.Android)) return;
     mark("runtime ready");
     sendDiagnostics(loadSettings(), { handler: "runtime-loaded", trace, client: clientInfo() });
   });
