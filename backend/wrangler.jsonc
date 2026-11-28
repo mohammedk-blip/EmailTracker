@@ -15,6 +15,9 @@
     }
   ],
 
+  // Claude connector: registered clients and access tokens for /mcp (hashes only).
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "af45469fc11a4c8fa298980574f753d0" }],
+
   // 03:17 UTC daily: purge data older than RETENTION_DAYS. Hourly at :05: daily digests.
   "triggers": { "crons": ["17 3 * * *", "5 * * * *"] },
 
@@ -34,7 +37,11 @@
     // Not a secret. Remove this line to switch Microsoft sign-in off.
     "MS_CLIENT_ID": "db5bceca-1cba-4899-9e46-cc1c7725a01a",
     // Only these Microsoft organisations may sign in: ElGwaily Kamal, Granada Funds.
-    "MS_ALLOWED_TENANTS": "082d7b4b-4c53-4c14-9c14-2c656b037a47,386554b0-0c4b-475f-9b9b-6625854f52aa"
+    "MS_ALLOWED_TENANTS": "082d7b4b-4c53-4c14-9c14-2c656b037a47,386554b0-0c4b-475f-9b9b-6625854f52aa",
+    // Claude connector (README, "Claude connector"). The first is the exact URL people paste into
+    // Claude; the second is the approval page on the add-in's site. Remove either to switch it off.
+    "MCP_RESOURCE_URL": "https://outlook-tracker.mohammedk.workers.dev/mcp",
+    "CONNECT_PAGE_URL": "https://outlook-tracker-addin.mohammedk.workers.dev/connect.html"
   }
   // Secrets (set with `npx wrangler secret put <NAME>`): API_KEY, LINK_SIGNING_SECRET
 }

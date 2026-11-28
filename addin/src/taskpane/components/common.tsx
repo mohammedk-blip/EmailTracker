@@ -128,7 +128,14 @@ export function StatusBadge({ m }: { m: TrackedMessage }) {
     case "automated_only":
       return <Pill tone="warn" tip={STATUS_TIPS.automated}>Automated only</Pill>;
     default:
-      return <Pill tone="outline" tip={STATUS_TIPS.notOpened}>Not opened</Pill>;
+      // Emails Claude sends through a mail connector carry no tracking image, so "not opened" would be a guess.
+      return m.source === "claude" ? (
+        <Pill tone="outline" tip="No link in this email has been clicked yet. Opens can't be detected for emails Claude sends for you, because mail connectors remove the tracking image.">
+          No clicks yet
+        </Pill>
+      ) : (
+        <Pill tone="outline" tip={STATUS_TIPS.notOpened}>Not opened</Pill>
+      );
   }
 }
 
@@ -173,6 +180,11 @@ export function MessageBadges({ m }: { m: TrackedMessage }) {
       {m.tag && (
         <Pill tone="outline" tip="The deal this email belongs to. The Deals tab groups emails by deal and ranks the recipients.">
           {m.tag}
+        </Pill>
+      )}
+      {m.source === "claude" && (
+        <Pill tone="outline" tip="Claude sent this email for you through the Email Tracker connector. Link clicks are tracked; opens are not, because mail connectors remove the tracking image.">
+          Sent by Claude · clicks only
         </Pill>
       )}
       {m.source === "individual" && (

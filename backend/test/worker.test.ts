@@ -1,6 +1,9 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import worker, { ipv6Prefix64, purgeOld } from "../src/index";
+import worker, { apiFor, ipv6Prefix64, purgeOld } from "../src/index";
+import { CLAUDE_DAILY_CAP, callTool, handleRpc, ToolError, TOOLS } from "../src/claude";
+import { extractLinks, rewriteLinks } from "../src/links";
+import { getUser } from "../src/auth";
 import { classify } from "../src/classify";
 import { messagePoints, scoreRecipients, tierFor } from "../src/engagement";
 import { localDayHour, runDigests } from "../src/notify";
@@ -825,5 +828,236 @@ describe("sign in with Microsoft", () => {
     expect((await api("/me", "GET", undefined, a.token)).status).toBe(401);
     await purgeOld(env);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM sessions").first<{ n: number }>())!.n).toBe(0);
+  });
+});
+
+describe("Claude connector tools", () => {
+  const ORIGIN = BASE;
+  async function tools(userId = "owner") {
+    const user = (await getUser(env, userId))!;
+    const ctx = createExecutionContext();
+    const api = apiFor(env, ctx, user, ORIGIN);
+    const run = async (name: string, args: unknown = {}) => {
+      const out = await callTool(env, user, ORIGIN, api, name, args);
+      await waitOnExecutionContext(ctx);
+      return JSON.parse(out);
+    };
+    const rpcCall = (msg: unknown) => handleRpc(env, user, ORIGIN, api, msg) as Promise<any>;
+    return { run, rpcCall };
+  }
+  const BODY = '<p>Hi Ana,</p><p>The <a href="https://example.com/dataroom?a=1&amp;b=2">data room</a> and <a href=\'https://example.com/deck\'>deck</a>. <a href="mailto:x@y.com">mail me</a> <a href="https://example.com/deck">again</a></p>';
+
+  it("extracts and rewrites links without touching mailto or already-tracked links", () => {
+    expect(extractLinks(BODY, [BASE])).toEqual(["https://example.com/dataroom?a=1&b=2", "https://example.com/deck"]);
+    expect(extractLinks(`<a href="${BASE}/l/abc?u=x">t</a>`, [BASE])).toEqual([]);
+    const out = rewriteLinks(BODY, { "https://example.com/deck": "https://t.test/l/1?u=a&s=b" });
+    expect(out).toContain("href='https://t.test/l/1?u=a&amp;s=b'");
+    expect(out).toContain('href="https://example.com/dataroom?a=1&amp;b=2"');
+    expect(out).toContain("mailto:x@y.com");
+  });
+
+  it("prepares an email: registers it as sent by Claude and returns the body with tracked links that work", async () => {
+    const { run } = await tools();
+    const r = await run("prepare_tracked_email", { subject: "Falcon teaser", to: ["ana@client.com"], html_body: BODY, deal: "Project Falcon", from: "me@firm.test" });
+    expect(r).toMatchObject({ tracked: true, links_tracked: 2, opens_tracked: false });
+    expect(r.html_body).not.toContain('href="https://example.com/dataroom');
+    expect(r.html_body).toContain(`${BASE}/l/${r.tracking_id}?u=`);
+    expect(r.html_body).toContain("mailto:x@y.com");
+    expect(r.html_body).not.toContain("<img");
+    const m = await one(r.tracking_id);
+    expect(m).toMatchObject({ source: "claude", subject: "Falcon teaser", recipients: ["ana@client.com"], tag: "Project Falcon", status: "not_opened" });
+
+    // A recipient clicking the rewritten link is redirected and recorded.
+    // (Clicks in the first seconds after sending are treated as scanners, so move the send time back.)
+    await env.DB.prepare("UPDATE messages SET sent_at = ?1, created_at = ?1 WHERE id = ?2").bind(AGO(), r.tracking_id).run();
+    const href = /href="([^"]+\/l\/[^"]+)"/.exec(r.html_body)![1].replace(/&amp;/g, "&");
+    const click = await call(href.replace(BASE, ""), { headers: RECIPIENT, redirect: "manual" });
+    expect(click.status).toBe(302);
+    expect(click.headers.get("Location")).toBe("https://example.com/dataroom?a=1&b=2");
+    expect((await one(r.tracking_id)).status).toBe("clicked");
+
+    const list = await run("list_tracked_emails", { search: "falcon" });
+    expect(list.emails[0]).toMatchObject({ tracking_id: r.tracking_id, status: "clicked", sent_by: "claude", opens_tracked: false, clicks_by_people: 1 });
+    const detail = await run("get_email_status", { tracking_id: r.tracking_id });
+    expect(detail.clicks[0]).toMatchObject({ who: "person", link: "https://example.com/dataroom?a=1&b=2" });
+    expect((await run("deal_summary", {})).deals[0].tag).toBe("Project Falcon");
+    expect((await run("deal_summary", { deal: "Project Falcon" })).totals.messages).toBe(1);
+    expect((await run("follow_ups", { hours: 24 })).sent).toBe(1);
+  });
+
+  it("respects the never-track list: nothing is stored and Claude is told to send the original", async () => {
+    await api("/me", "PATCH", { settings: { neverTrack: ["lawfirm.com"] } });
+    const { run } = await tools();
+    const r = await run("prepare_tracked_email", { subject: "Privileged", to: ["ana@client.com", "counsel@lawfirm.com"], html_body: BODY });
+    expect(r.tracked).toBe(false);
+    expect(r.matched_recipients).toEqual(["counsel@lawfirm.com"]);
+    expect(r.html_body).toBeUndefined();
+    expect((await j(await api("/messages"))).messages).toHaveLength(0);
+  });
+
+  it("cancels only emails prepared through Claude, and only the user's own", async () => {
+    const { run } = await tools();
+    const r = await run("prepare_tracked_email", { subject: "Oops", to: ["ana@client.com"], html_body: "<p>x</p>" });
+    await register({ id: ID, subject: "Mine", recipients: ["x@client.com"] });
+    await expect(run("cancel_tracked_email", { tracking_id: ID })).rejects.toThrow(/Only emails prepared through Claude/);
+    const other = await newUser("Other");
+    const theirs = await tools(other.id);
+    await expect(theirs.run("cancel_tracked_email", { tracking_id: r.tracking_id })).rejects.toThrow(/No such email/);
+    await expect(theirs.run("get_email_status", { tracking_id: r.tracking_id })).rejects.toThrow(/No such email/);
+    expect((await theirs.run("list_tracked_emails")).count).toBe(0);
+    expect(await run("cancel_tracked_email", { tracking_id: r.tracking_id })).toEqual({ cancelled: true });
+    expect((await api(`/messages/${r.tracking_id}`)).status).toBe(404);
+  });
+
+  it("validates input and enforces the daily cap", async () => {
+    const { run } = await tools();
+    await expect(run("prepare_tracked_email", { subject: "x", to: [], html_body: "<p>x</p>" })).rejects.toThrow(ToolError);
+    await expect(run("prepare_tracked_email", { subject: "x", to: ["a@b.com"] })).rejects.toThrow(/required/);
+    await expect(run("nope")).rejects.toThrow(/Unknown tool/);
+    const now = Date.now();
+    await env.DB.batch(
+      Array.from({ length: CLAUDE_DAILY_CAP }, (_, i) =>
+        env.DB.prepare("INSERT INTO messages (id, user_id, subject, recipients, sent_at, created_at, source, state) VALUES (?1, 'owner', 's', '[]', ?2, ?2, 'claude', 'sent')").bind(`cap${String(i).padStart(17, "0")}`, now),
+      ),
+    );
+    await expect(run("prepare_tracked_email", { subject: "x", to: ["a@b.com"], html_body: "<p>x</p>" })).rejects.toThrow(/Daily limit/);
+  });
+
+  it("speaks the connector protocol: initialize, tools/list, tools/call, errors and notifications", async () => {
+    const { rpcCall } = await tools();
+    const init = await rpcCall({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+    expect(init.result).toMatchObject({ protocolVersion: "2025-06-18", serverInfo: { name: "email-tracker" }, capabilities: { tools: {} } });
+    expect((await rpcCall({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "1999-01-01" } })).result.protocolVersion).toBe("2025-11-25");
+    expect(await rpcCall({ jsonrpc: "2.0", method: "notifications/initialized" })).toBeNull();
+    const list = await rpcCall({ jsonrpc: "2.0", id: 3, method: "tools/list" });
+    expect(list.result.tools.map((t: any) => t.name)).toEqual(TOOLS.map((t) => t.name));
+    expect(list.result.tools.every((t: any) => t.inputSchema.type === "object" && t.description.length > 20)).toBe(true);
+    const ok = await rpcCall({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "list_tracked_emails", arguments: {} } });
+    expect(ok.result.isError).toBe(false);
+    expect(JSON.parse(ok.result.content[0].text)).toEqual({ count: 0, emails: [] });
+    const bad = await rpcCall({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "get_email_status", arguments: { tracking_id: ID } } });
+    expect(bad.result).toMatchObject({ isError: true, content: [{ type: "text", text: "No such email in this account." }] });
+    expect((await rpcCall({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "rm_rf" } })).error.code).toBe(-32602);
+    expect((await rpcCall({ jsonrpc: "2.0", id: 7, method: "resources/list" })).error.code).toBe(-32601);
+    expect((await rpcCall({ id: 8, method: "ping" })).error.code).toBe(-32600);
+    expect((await rpcCall({ jsonrpc: "2.0", id: 9, method: "ping" })).result).toEqual({});
+  });
+});
+
+describe("Claude connector sign-in", () => {
+  const b64url = (buf: ArrayBuffer) => b64u.enc(new Uint8Array(buf));
+  const form = (o: Record<string, string>) => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o).toString() });
+  const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
+
+  async function client(name = "Claude") {
+    const r = await call("/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client_name: name, redirect_uris: [REDIRECT], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }) });
+    expect(r.status).toBe(201);
+    return (await j(r)).client_id as string;
+  }
+  async function begin(clientId: string) {
+    const verifier = "v".repeat(64);
+    const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: REDIRECT, state: "st4te", code_challenge: challenge, code_challenge_method: "S256", resource: "https://track.test/mcp" });
+    const r = await call(`/authorize?${q}`, { redirect: "manual" });
+    expect(r.status).toBe(302);
+    const page = new URL(r.headers.get("Location")!);
+    expect(page.origin + page.pathname).toBe("https://addin.test/connect.html");
+    return { req: page.searchParams.get("req")!, verifier };
+  }
+  const decide = (req: string, approve: boolean, key = KEY) => call("/auth/connector", { method: "POST", headers: auth(key), body: JSON.stringify({ req, approve }) });
+  async function tokenFor(key = KEY) {
+    const id = await client();
+    const { req, verifier } = await begin(id);
+    const back = new URL((await j(await decide(req, true, key))).redirectTo);
+    const t = await j(await call("/token", form({ grant_type: "authorization_code", code: back.searchParams.get("code")!, redirect_uri: REDIRECT, client_id: id, code_verifier: verifier })));
+    return { access: t.access_token as string, refresh: t.refresh_token as string, clientId: id, back };
+  }
+  const mcp = (token: string | null, msg: unknown, extra: Record<string, string> = {}) =>
+    call("/mcp", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...extra }, body: JSON.stringify(msg) });
+
+  it("publishes discovery documents and challenges an unauthenticated caller", async () => {
+    const r = await mcp(null, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect(r.status).toBe(401);
+    expect(r.headers.get("WWW-Authenticate")).toContain('resource_metadata="https://track.test/.well-known/oauth-protected-resource/mcp"');
+    const prm = await j(await call("/.well-known/oauth-protected-resource/mcp"));
+    expect(prm.resource).toBe("https://track.test/mcp");
+    const as = await j(await call("/.well-known/oauth-authorization-server"));
+    expect(as).toMatchObject({ authorization_endpoint: "https://track.test/authorize", token_endpoint: "https://track.test/token", registration_endpoint: "https://track.test/register" });
+    expect(as.code_challenge_methods_supported).toEqual(["S256"]);
+    // The tracker's own API is unaffected by the wrapper.
+    expect((await api("/me")).status).toBe(200);
+    expect((await call("/health")).status).toBe(200);
+  });
+
+  it("gives Claude a token only after the signed-in person allows it, bound to that person", async () => {
+    const id = await client("Claude");
+    const { req, verifier } = await begin(id);
+    expect(await j(await call(`/auth/connector?req=${req}`))).toEqual({ clientName: "Claude", redirectHost: "claude.ai" });
+    expect((await call("/auth/connector", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ req, approve: true }) })).status).toBe(401);
+    expect((await decide(req, true, "wrong-key-wrong-key-wrong-key")).status).toBe(401);
+
+    const member = await newUser("Ana");
+    await register({ id: ID, subject: "Owner's", recipients: ["x@client.com"] });
+    await register({ id: ID2, subject: "Ana's", recipients: ["y@client.com"] }, member.key);
+    const back = new URL((await j(await decide(req, true, member.key))).redirectTo);
+    expect(back.origin + back.pathname).toBe(REDIRECT);
+    expect(back.searchParams.get("state")).toBe("st4te");
+    // The request is used up: it can't be approved twice or read again.
+    expect((await decide(req, true)).status).toBe(404);
+    expect((await call(`/auth/connector?req=${req}`)).status).toBe(404);
+
+    const code = back.searchParams.get("code")!;
+    const wrong = await call("/token", form({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: id, code_verifier: "w".repeat(64) }));
+    expect(wrong.status).toBe(400);
+    const { access } = await tokenFor(member.key);
+    const list = await j(await mcp(access, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_tracked_emails", arguments: {} } }));
+    const emails = JSON.parse(list.result.content[0].text).emails;
+    expect(emails.map((e: any) => e.subject)).toEqual(["Ana's"]);
+    expect(verifier).toHaveLength(64);
+  });
+
+  it("serves the connector protocol over HTTP with the right status codes", async () => {
+    const { access } = await tokenFor();
+    const init = await mcp(access, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+    expect(init.status).toBe(200);
+    expect(init.headers.get("Content-Type")).toContain("application/json");
+    expect((await j(init)).result.serverInfo.name).toBe("email-tracker");
+    expect((await mcp(access, { jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202);
+    expect((await j(await mcp(access, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "MCP-Protocol-Version": "2025-06-18" }))).result.tools).toHaveLength(TOOLS.length);
+    expect((await mcp(access, { jsonrpc: "2.0", id: 3, method: "tools/list" }, { "MCP-Protocol-Version": "2026-07-28" })).status).toBe(400);
+    const get = await call("/mcp", { headers: { Authorization: `Bearer ${access}` } });
+    expect(get.status).toBe(405);
+    expect((await mcp(access, { jsonrpc: "2.0", id: 4, method: "ping" }, { Origin: "https://evil.example" })).status).toBe(403);
+    expect((await mcp(access, { jsonrpc: "2.0", id: 5, method: "ping" }, { Origin: "https://claude.ai" })).status).toBe(200);
+    expect((await mcp("not-a-token", { jsonrpc: "2.0", id: 6, method: "ping" })).status).toBe(401);
+    // A connector token is not a tracker key: it opens /mcp only.
+    expect((await api("/me", "GET", undefined, access)).status).toBe(401);
+  });
+
+  it("lets the person say no, refuses bad requests, and stops working when the person is removed", async () => {
+    const id = await client();
+    const { req } = await begin(id);
+    const back = new URL((await j(await decide(req, false))).redirectTo);
+    expect(back.searchParams.get("error")).toBe("access_denied");
+    expect(back.searchParams.get("code")).toBeNull();
+    expect((await decide("0".repeat(48), true)).status).toBe(404);
+    expect((await decide("../../x", true)).status).toBe(404);
+    // A redirect address the client never registered is refused outright.
+    const q = new URLSearchParams({ response_type: "code", client_id: id, redirect_uri: "https://evil.example/cb", state: "s", code_challenge: "x".repeat(43), code_challenge_method: "S256" });
+    expect((await call(`/authorize?${q}`, { redirect: "manual" })).status).toBe(400);
+
+    const member = await newUser("Leaver");
+    const { access } = await tokenFor(member.key);
+    expect((await mcp(access, { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(200);
+    await api(`/users/${member.id}`, "DELETE");
+    expect((await mcp(access, { jsonrpc: "2.0", id: 2, method: "ping" })).status).toBe(401);
+  });
+
+  it("is switched off cleanly when not configured", async () => {
+    const off = { ...env, MCP_RESOURCE_URL: "" };
+    expect((await call("/mcp", { method: "POST", body: "{}" }, off)).status).toBe(404);
+    expect((await call("/authorize?x=1", {}, off)).status).toBe(404);
+    expect((await call("/auth/connector?req=" + "0".repeat(48), {}, off)).status).toBe(404);
+    expect((await call("/me", { headers: auth() }, off)).status).toBe(200);
   });
 });

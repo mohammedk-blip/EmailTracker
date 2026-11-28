@@ -26,6 +26,14 @@ export interface Env {
   ALLOWED_DOMAINS?: string;
   /** Optional comma-separated Microsoft tenant ids; when set, only these organisations may sign in. */
   MS_ALLOWED_TENANTS?: string;
+  /** Claude connector: the exact URL people paste into Claude, e.g. "https://tracker.example.com/mcp". Unset = connector off. */
+  MCP_RESOURCE_URL?: string;
+  /** Claude connector: the approval page on the add-in's site, e.g. "https://addin.example.com/connect.html". */
+  CONNECT_PAGE_URL?: string;
+  /** Claude connector: token and client storage for the sign-in handshake. */
+  OAUTH_KV?: KVNamespace;
+  /** Injected by the connector's OAuth provider. */
+  OAUTH_PROVIDER?: import("@cloudflare/workers-oauth-provider").OAuthHelpers;
 }
 
 export const DAY_MS = 86_400_000;
