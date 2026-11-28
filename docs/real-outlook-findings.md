@@ -29,6 +29,28 @@ produced this row in the live `diag` table (shortened), with no screenshots need
 `sessionData.getAsync tracker.tag` and `tracker.links` show as `fail` in the trace; that is the normal
 "key not set yet" answer, not a fault.
 
+## A1. Send individually: fixed, confirmed in Outlook on the web (2026-11-28)
+
+Section 1 below has the original failure. After the fix (prepare while composing, open while reading):
+
+**Claude app's built-in browser, `mohammed@granadafunds.com`**
+- Compose pane → Prepare 2 drafts → card: "2 tracked copies are saved and waiting. Outlook can't open new drafts while you are writing an email, so: click any email …".
+- Sent Items → an email → pane: card "2 tracked copies are ready …" with **Open draft** per recipient. So the saved copies do carry from the compose pane to the read pane.
+- **Open draft**: Outlook accepted the call (tick, "Open again") and tried to open a **pop-up window**, which that browser blocks unless a person clicked. Later clicks there were reported by the pane as `individual.openDraft: An internal error has occurred.` (`async=function sync=function`). That browser cannot be used for this step.
+
+**The owner's Chrome, `mohammed@elgwailykamal.com`** (pane pinned for reading)
+1. New mail to both test addresses, subject `Local test individual 06:27`, signature present → Prepare 2 drafts → same "saved and waiting" card.
+2. Clicked a sent email: the pane stayed open and showed the card with both recipients.
+3. **Open draft** (first recipient): tick shown; Drafts count went 7 → 8. The new draft: To `mohammedK@gmail.com` only, body intact, **one** signature block ("Book time to meet with me", added by Outlook; ours was left out by the default option), **exactly one** image matching `/o/<id>.gif` (1×1), no Cc.
+4. Sent it: no "Email Tracker is taking longer than expected" dialog. `diag`: `onMessageSend … outcome: tracked <same id>`, 418 ms.
+5. **Open all** (one recipient left): second draft created, To `contact@granadafunds.com` only, one signature, one pixel. Sent, no dialog.
+6. Tracker: both rows `source: individual`, `state: sent`, same `group_id`. Sent Items shows both; the pane shows each as "Not opened" with an **Individual** badge.
+7. Discarded the original; "Finished: remove from here" cleared the card.
+
+Not established: whether a separate compose window appeared on screen for each draft (the automation only sees its own tab; the drafts were found in Drafts either way), and **Open all** with two or more unopened copies.
+
+Worth knowing: right after a copy is sent, Outlook brings the original two-recipient draft back with the Send button where the pointer already is, so a second click would send the untracked original to everyone.
+
 ## 1. "Send individually" — root cause found
 
 **Result: `Open draft` fails immediately with `n.displayNewMessageForm is not a function`. No window or tab opens. It is not a pop-up blocker.**
