@@ -1,145 +1,278 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { purgeOld } from "../src/index";
 import { classify } from "../src/classify";
+import { messagePoints, scoreRecipients, tierFor } from "../src/engagement";
+import { localDayHour, runDigests } from "../src/notify";
+import { neverTrackMatches, sanitizeSettings } from "../src/auth";
+import { b64u, encryptPayload, http, isPushEndpoint, vapidAuthorization, getVapidKeys } from "../src/webpush";
 
 const BASE = "https://track.test";
-const AUTH = { Authorization: "Bearer test-key", "Content-Type": "application/json" };
+const KEY = "test-key";
+const auth = (key = KEY) => ({ Authorization: `Bearer ${key}`, "Content-Type": "application/json" });
 const SENDER = { "CF-Connecting-IP": "203.0.113.10", "User-Agent": "SenderBrowser/1.0" };
 const RECIPIENT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
+const RECIPIENT = { "CF-Connecting-IP": "198.51.100.7", "User-Agent": RECIPIENT_UA };
+const GMAIL_PROXY = { "CF-Connecting-IP": "66.249.1.1", "User-Agent": "Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)" };
+const APPLE = { "CF-Connecting-IP": "17.1.2.3", "User-Agent": "Mozilla/5.0" };
 
-async function call(path: string, init: RequestInit & { cf?: Record<string, unknown> } = {}) {
+type Init = RequestInit & { cf?: Record<string, unknown> };
+
+async function call(path: string, init: Init = {}, e: typeof env = env) {
   const ctx = createExecutionContext();
-  const res = await worker.fetch(new Request(BASE + path, init) as never, env, ctx);
+  const res = await worker.fetch(new Request(BASE + path, init) as never, e, ctx);
   await waitOnExecutionContext(ctx);
   return res;
 }
+const api = (path: string, method = "GET", body?: unknown, key = KEY, extra: Record<string, string> = SENDER) =>
+  call(path, { method, headers: { ...auth(key), ...extra }, body: body === undefined ? undefined : JSON.stringify(body) });
+const j = async (r: Response) => (await r.json()) as any;
 
-async function register(body: Record<string, unknown>) {
-  return call("/messages", { method: "POST", headers: { ...AUTH, ...SENDER }, body: JSON.stringify(body) });
-}
-
-async function listOne(id: string) {
-  const res = await call(`/messages/${id}`, { headers: { ...AUTH, ...SENDER } });
-  return (await res.json()) as any;
-}
+const register = (body: Record<string, unknown>, key = KEY) => api("/messages", "POST", body, key);
+const one = async (id: string, key = KEY) => j(await api(`/messages/${id}`, "GET", undefined, key));
+const open = (id: string, headers: Record<string, string> = RECIPIENT, cf?: Record<string, unknown>) =>
+  call(`/o/${id}.gif`, { headers, cf });
+const AGO = () => Date.now() - 60_000;
 
 const ID = "abcdefghij0123456789";
+const ID2 = "zyxwvutsrq9876543210";
+
+async function newUser(name = "Analyst", email?: string): Promise<{ id: string; key: string }> {
+  const r = await j(await api("/users", "POST", { name, email }));
+  return { id: r.user.id, key: r.apiKey };
+}
 
 beforeEach(async () => {
+  await env.DB.batch(
+    ["opens", "clicks", "messages", "sender_fingerprints", "signatures", "push_subscriptions", "diag", "kv"].map((t) =>
+      env.DB.prepare(`DELETE FROM ${t}`),
+    ),
+  );
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM opens"),
-    env.DB.prepare("DELETE FROM clicks"),
-    env.DB.prepare("DELETE FROM messages"),
-    env.DB.prepare("DELETE FROM sender_fingerprints"),
-    env.DB.prepare("DELETE FROM signatures"),
+    env.DB.prepare("DELETE FROM users WHERE id <> 'owner'"),
+    env.DB.prepare("UPDATE users SET settings = '{}', last_digest_day = NULL, email = NULL WHERE id = 'owner'"),
   ]);
 });
+afterEach(() => vi.restoreAllMocks());
 
-describe("auth", () => {
+describe("auth and accounts", () => {
   it("rejects missing or wrong API key", async () => {
     expect((await call("/messages")).status).toBe(401);
     expect((await call("/messages", { headers: { Authorization: "Bearer nope" } })).status).toBe(401);
+    expect((await call("/me", { headers: { Authorization: "Bearer etk_" + "0".repeat(64) } })).status).toBe(401);
   });
 
   it("answers CORS preflight for allowed origin only", async () => {
     const ok = await call("/messages", { method: "OPTIONS", headers: { Origin: "https://addin.test" } });
     expect(ok.status).toBe(204);
     expect(ok.headers.get("Access-Control-Allow-Origin")).toBe("https://addin.test");
-    const bad = await call("/messages", { method: "OPTIONS", headers: { Origin: "https://evil.test" } });
+    const bad = await call("/users", { method: "OPTIONS", headers: { Origin: "https://evil.test" } });
     expect(bad.headers.get("Access-Control-Allow-Origin")).toBeNull();
+  });
+
+  it("the API_KEY secret is the owner/admin account", async () => {
+    expect(await j(await api("/me"))).toMatchObject({ id: "owner", role: "admin" });
+  });
+
+  it("admin creates a member whose data is separate", async () => {
+    const u = await newUser("Analyst", "analyst@example.com");
+    expect(u.key).toMatch(/^etk_[0-9a-f]{64}$/);
+    expect(await j(await api("/me", "GET", undefined, u.key))).toMatchObject({ name: "Analyst", role: "member" });
+
+    await register({ id: ID, subject: "owner mail" });
+    await register({ id: ID2, subject: "member mail" }, u.key);
+    const ownerList = await j(await api("/messages"));
+    const memberList = await j(await api("/messages", "GET", undefined, u.key));
+    expect(ownerList.messages.map((m: any) => m.subject)).toEqual(["owner mail"]);
+    expect(memberList.messages.map((m: any) => m.subject)).toEqual(["member mail"]);
+    // No cross-account access by id, update, delete or id reuse.
+    expect((await api(`/messages/${ID}`, "GET", undefined, u.key)).status).toBe(404);
+    expect((await api(`/messages/${ID}`, "PATCH", { subject: "x" }, u.key)).status).toBe(404);
+    expect((await api(`/messages/${ID}`, "DELETE", undefined, u.key)).status).toBe(404);
+    expect((await register({ id: ID, subject: "hijack" }, u.key)).status).toBe(409);
+    expect((await one(ID)).subject).toBe("owner mail");
+  });
+
+  it("members can't manage users; keys can be rotated; deleting a user removes their data", async () => {
+    const u = await newUser();
+    expect((await api("/users", "GET", undefined, u.key)).status).toBe(403);
+    expect((await api("/users", "POST", { name: "x" }, u.key)).status).toBe(403);
+
+    await register({ id: ID2 }, u.key);
+    const rotated = await j(await api(`/users/${u.id}/rotate-key`, "POST"));
+    expect((await api("/me", "GET", undefined, u.key)).status).toBe(401);
+    expect((await api("/me", "GET", undefined, rotated.apiKey)).status).toBe(200);
+
+    expect((await api("/users/owner", "DELETE")).status).toBe(400);
+    expect((await api(`/users/${u.id}`, "DELETE")).status).toBe(200);
+    expect((await api("/me", "GET", undefined, rotated.apiKey)).status).toBe(401);
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first<{ n: number }>();
+    expect(left?.n).toBe(0);
+    const users = await j(await api("/users"));
+    expect(users.users.map((x: any) => x.id)).toEqual(["owner"]);
+  });
+
+  it("stores and sanitises settings", async () => {
+    const r = await j(
+      await api("/me", "PATCH", {
+        name: "Mo",
+        email: "Mo@Example.com",
+        settings: { neverTrack: [" Counsel@LawFirm.com ", "@regulator.gov", "bad entry", "x"], digestHour: 99, timezone: "Nope/Zone", digestEnabled: true },
+      }),
+    );
+    expect(r).toMatchObject({ name: "Mo", email: "mo@example.com" });
+    expect(r.settings.neverTrack).toEqual(["counsel@lawfirm.com", "regulator.gov"]);
+    expect(r.settings).toMatchObject({ digestHour: 8, timezone: "America/New_York", digestEnabled: true, alertOnOpen: true });
+    expect((await api("/me", "PATCH", { settings: { webhookUrl: "http://insecure.test/hook" } })).status).toBe(400);
   });
 });
 
 describe("POST /messages", () => {
   it("registers a message and returns pixel and signed links", async () => {
-    const res = await register({
-      id: ID,
-      subject: "Hello",
-      recipients: ["a@example.com"],
-      sentAt: Date.now(),
-      links: ["https://example.com/deck?x=1", "mailto:x@y.z"],
-    });
+    const res = await register({ id: ID, subject: "Hello", recipients: ["a@example.com"], sentAt: Date.now(), tag: "  Project   Falcon ", links: ["https://example.com/deck?x=1", "mailto:x@y.z"] });
     expect(res.status).toBe(201);
-    const body = (await res.json()) as any;
-    expect(body.pixelUrl).toBe(`${BASE}/o/${ID}.gif`);
+    const body = await j(res);
+    expect(body).toMatchObject({ tracked: true, pixelUrl: `${BASE}/o/${ID}.gif`, origins: [BASE] });
     expect(Object.keys(body.trackedLinks)).toEqual(["https://example.com/deck?x=1"]);
     expect(body.trackedLinks["https://example.com/deck?x=1"]).toMatch(/^https:\/\/track\.test\/l\/.+&s=[0-9a-f]{32}$/);
+    expect((await one(ID)).tag).toBe("Project Falcon");
   });
 
-  it("validates id and recipients", async () => {
+  it("validates id and recipients, and is idempotent on the same id", async () => {
     expect((await register({ id: "short" })).status).toBe(400);
     expect((await register({ id: ID, recipients: "a@b.c" })).status).toBe(400);
+    await register({ id: ID, subject: "v1", tag: "Deal" });
+    await register({ id: ID, subject: "v2" });
+    expect(await one(ID)).toMatchObject({ subject: "v2", tag: "Deal" });
   });
 
-  it("is idempotent on the same id", async () => {
-    await register({ id: ID, subject: "v1" });
-    await register({ id: ID, subject: "v2" });
-    expect((await listOne(ID)).subject).toBe("v2");
+  it("uses a custom tracking domain per sender domain when configured", async () => {
+    const e = { ...env, TRACKING_ORIGINS: JSON.stringify({ "granada.test": "https://t.granada.test", "*": "https://t.default.test" }) };
+    const send = async (id: string, sender: string) =>
+      j(await call("/messages", { method: "POST", headers: auth(), body: JSON.stringify({ id, sender, links: ["https://x.test/a"] }) }, e));
+    const g = await send(ID, "mo@Granada.test");
+    expect(g.pixelUrl).toBe(`https://t.granada.test/o/${ID}.gif`);
+    expect(g.trackedLinks["https://x.test/a"]).toMatch(/^https:\/\/t\.granada\.test\/l\//);
+    expect((await send(ID2, "mo@other.test")).pixelUrl).toBe(`https://t.default.test/o/${ID2}.gif`);
+    expect(g.origins.sort()).toEqual([BASE, "https://t.default.test", "https://t.granada.test"].sort());
   });
 });
 
-describe("GET /o/:id.gif", () => {
+describe("never-track list", () => {
+  beforeEach(async () => {
+    await api("/me", "PATCH", { settings: { neverTrack: ["counsel@lawfirm.com", "regulator.gov"] } });
+  });
+
+  it("matches addresses, domains and subdomains", () => {
+    const list = ["counsel@lawfirm.com", "regulator.gov"];
+    expect(neverTrackMatches(list, ["Counsel@LawFirm.com", "other@lawfirm.com", "a@sec.regulator.gov", "b@notregulator.gov"])).toEqual([
+      "Counsel@LawFirm.com",
+      "a@sec.regulator.gov",
+    ]);
+  });
+
+  it("refuses to track and stores nothing", async () => {
+    const res = await register({ id: ID, recipients: ["buyer@example.com", "x@regulator.gov"] });
+    expect(res.status).toBe(200);
+    expect(await j(res)).toMatchObject({ tracked: false, reason: "never_track", matched: ["x@regulator.gov"] });
+    expect((await api(`/messages/${ID}`)).status).toBe(404);
+  });
+
+  it("drops an already-registered mobile draft when a blocked recipient is added", async () => {
+    await register({ id: ID, source: "mobile-compose" });
+    const res = await j(await api(`/messages/${ID}`, "PATCH", { recipients: ["counsel@lawfirm.com"] }));
+    expect(res).toMatchObject({ tracked: false, reason: "never_track" });
+    expect((await api(`/messages/${ID}`)).status).toBe(404);
+  });
+});
+
+describe("opens: confidence and classification", () => {
   it("returns a no-cache 1x1 GIF even for unknown ids", async () => {
     const res = await call("/o/unknownunknownunknown.gif");
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toBe("image/gif");
     expect(res.headers.get("Cache-Control")).toContain("no-store");
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    expect(String.fromCharCode(...bytes.slice(0, 6))).toBe("GIF89a");
+    expect(String.fromCharCode(...new Uint8Array(await res.arrayBuffer()).slice(0, 6))).toBe("GIF89a");
   });
 
-  it("logs a human open after the 10 second window", async () => {
-    await register({ id: ID, sentAt: Date.now() - 60_000 });
-    await call(`/o/${ID}.gif`, { headers: { "CF-Connecting-IP": "198.51.100.7", "User-Agent": RECIPIENT_UA } });
-    const m = await listOne(ID);
+  it("ordinary client after the window: human, high confidence", async () => {
+    await register({ id: ID, sentAt: AGO() });
+    await open(ID);
+    const m = await one(ID);
+    expect(m).toMatchObject({ status: "opened", confidence: "high" });
+    expect(m.opens[0]).toMatchObject({ classification: "human", confidence: "high", reason: null });
     expect(m.summary.humanOpens).toBe(1);
-    expect(m.status).toBe("opened");
-    expect(m.opens[0].classification).toBe("human");
   });
 
-  it("labels opens within 10 seconds of send as automated", async () => {
+  it("within 10 seconds of sending: automated", async () => {
     await register({ id: ID, sentAt: Date.now() });
-    await call(`/o/${ID}.gif`, { headers: { "CF-Connecting-IP": "198.51.100.7", "User-Agent": RECIPIENT_UA } });
-    const m = await listOne(ID);
-    expect(m.opens[0]).toMatchObject({ classification: "automated", reason: "too_soon_after_send" });
-    expect(m.status).toBe("automated_only");
+    await open(ID);
+    await open(ID, GMAIL_PROXY);
+    const m = await one(ID);
+    expect(m.opens.map((o: any) => o.reason)).toEqual(["too_soon_after_send", "too_soon_after_send"]);
+    expect(m).toMatchObject({ status: "automated_only", confidence: "none" });
   });
 
-  it("labels Apple MPP and Google proxy as automated", async () => {
-    await register({ id: ID, sentAt: Date.now() - 60_000 });
-    await call(`/o/${ID}.gif`, { headers: { "CF-Connecting-IP": "17.1.2.3", "User-Agent": "Mozilla/5.0" } });
-    await call(`/o/${ID}.gif`, {
-      headers: { "CF-Connecting-IP": "66.249.1.1", "User-Agent": "Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)" },
-    });
-    const m = await listOne(ID);
-    expect(m.opens.map((o: any) => o.reason)).toEqual(["apple_mpp", "google_image_proxy"]);
-    expect(m.summary.humanOpens).toBe(0);
+  it("Gmail image proxy after the window: human, medium confidence", async () => {
+    await register({ id: ID, sentAt: AGO() });
+    await open(ID, GMAIL_PROXY, { asOrganization: "Google LLC" });
+    const m = await one(ID);
+    expect(m.opens[0]).toMatchObject({ classification: "human", confidence: "medium", reason: "google_image_proxy" });
+    expect(m).toMatchObject({ status: "opened", confidence: "medium" });
   });
 
-  it("ignores opens from the sender's IP or user agent", async () => {
-    await register({ id: ID, sentAt: Date.now() - 60_000 });
-    await call(`/o/${ID}.gif`, { headers: SENDER });
-    await call(`/o/${ID}.gif`, { headers: { "CF-Connecting-IP": "203.0.113.10", "User-Agent": RECIPIENT_UA } });
-    await call(`/o/${ID}.gif`, { headers: { "CF-Connecting-IP": "192.0.2.99", "User-Agent": "SenderBrowser/1.0" } });
-    const m = await listOne(ID);
-    expect(m.opens).toHaveLength(0);
+  it("Google network with a browser user agent (delivery scan): automated", async () => {
+    await register({ id: ID, sentAt: AGO() });
+    await open(ID, RECIPIENT, { asOrganization: "Google LLC" });
+    expect((await one(ID)).opens[0]).toMatchObject({ classification: "automated", confidence: "none", reason: "google_network" });
+  });
+
+  it("Apple Mail Privacy Protection: uncertain, low confidence -> possibly opened", async () => {
+    await register({ id: ID, sentAt: AGO() });
+    await open(ID, APPLE);
+    const m = await one(ID);
+    expect(m.opens[0]).toMatchObject({ classification: "uncertain", confidence: "low", reason: "apple_mpp" });
+    expect(m).toMatchObject({ status: "possibly_opened", confidence: "low" });
+    expect(m.summary).toMatchObject({ humanOpens: 0, uncertainOpens: 1, automatedOpens: 0 });
+  });
+
+  it("ignores opens from the sender's own IP or user agent, per account", async () => {
+    const other = await newUser();
+    await api("/me", "GET", undefined, other.key, RECIPIENT); // the other account uses the recipient's device
+    await register({ id: ID, sentAt: AGO() });
+    await open(ID, SENDER);
+    await open(ID, { "CF-Connecting-IP": "203.0.113.10", "User-Agent": RECIPIENT_UA });
+    await open(ID, { "CF-Connecting-IP": "192.0.2.99", "User-Agent": "SenderBrowser/1.0" });
+    await open(ID, RECIPIENT); // someone else's device is not *this* sender's device
+    const m = await one(ID);
     expect(m.summary.ignoredSenderOpens).toBe(3);
+    expect(m.opens).toHaveLength(1);
+  });
+
+  it("classify() unit cases", () => {
+    const base = { ip: "1.2.3.4", userAgent: RECIPIENT_UA, asn: null, asOrg: null };
+    const t0 = 1_000_000;
+    const c = (over: object, at = t0 + 60_000) => classify({ ...base, ...over }, at, t0, 10_000);
+    expect(c({ asOrg: "Mimecast Ltd" })).toEqual({ classification: "automated", confidence: "none", reason: "security_scanner:mimecast" });
+    expect(c({ asOrg: "Proofpoint, Inc." }).reason).toBe("security_scanner:proofpoint");
+    expect(c({ asOrg: "Microsoft Corporation" }).reason).toBe("security_scanner:microsoft_defender");
+    expect(c({ userAgent: "python-requests/2.31" }).reason).toBe("bot_user_agent");
+    expect(c({ asOrg: "Apple Inc." })).toMatchObject({ classification: "uncertain", confidence: "low" });
+    expect(c({ userAgent: "YahooMailProxy; https://help.yahoo.com/" })).toMatchObject({ classification: "human", confidence: "medium" });
+    expect(c({}, t0 + 10_000)).toMatchObject({ classification: "human", confidence: "high" });
+    expect(c({}, t0 + 9_999).reason).toBe("too_soon_after_send");
   });
 });
 
-describe("GET /l/:id", () => {
+describe("clicks", () => {
   it("logs the click and redirects to a signed URL", async () => {
-    const reg = (await (await register({ id: ID, sentAt: Date.now() - 60_000, links: ["https://example.com/a?b=c"] })).json()) as any;
+    const reg = await j(await register({ id: ID, sentAt: AGO(), links: ["https://example.com/a?b=c"] }));
     const tracked = new URL(reg.trackedLinks["https://example.com/a?b=c"]);
-    const res = await call(tracked.pathname + tracked.search, {
-      headers: { "CF-Connecting-IP": "198.51.100.7", "User-Agent": RECIPIENT_UA },
-      redirect: "manual",
-    });
+    const res = await call(tracked.pathname + tracked.search, { headers: RECIPIENT, redirect: "manual" });
     expect(res.status).toBe(302);
     expect(res.headers.get("Location")).toBe("https://example.com/a?b=c");
-    const m = await listOne(ID);
-    expect(m.clicks).toHaveLength(1);
+    const m = await one(ID);
+    expect(m.clicks[0]).toMatchObject({ classification: "human", confidence: "high", url: "https://example.com/a?b=c" });
     expect(m.status).toBe("clicked");
   });
 
@@ -150,86 +283,313 @@ describe("GET /l/:id", () => {
   });
 });
 
-describe("PATCH /messages/:id", () => {
-  it("updates recipients and subject", async () => {
-    await register({ id: ID, source: "mobile-compose" });
-    const res = await call(`/messages/${ID}`, {
-      method: "PATCH",
-      headers: { ...AUTH, ...SENDER },
-      body: JSON.stringify({ subject: "Updated", recipients: ["b@example.com"] }),
-    });
-    expect(res.status).toBe(200);
-    const m = await listOne(ID);
-    expect(m).toMatchObject({ subject: "Updated", recipients: ["b@example.com"], source: "mobile-compose" });
+describe("individual (per-recipient) sends", () => {
+  it("pre-registers one hidden draft per recipient, skipping never-track addresses", async () => {
+    await api("/me", "PATCH", { settings: { neverTrack: ["regulator.gov"] } });
+    const b = await j(
+      await api("/messages/batch", "POST", {
+        subject: "Teaser", tag: "Falcon", sender: "mo@example.com",
+        recipients: ["a@buyer.com", "b@buyer.com", "A@buyer.com", "x@regulator.gov"], links: ["https://example.com/teaser"],
+      }),
+    );
+    expect(b.items.map((i: any) => i.recipient)).toEqual(["A@buyer.com", "b@buyer.com"]);
+    expect(b.skipped).toEqual(["x@regulator.gov"]);
+    expect(new Set(b.items.map((i: any) => i.id)).size).toBe(2);
+    expect(b.items[0].pixelUrl).toBe(`${BASE}/o/${b.items[0].id}.gif`);
+    expect(b.items[0].trackedLinks["https://example.com/teaser"]).toContain(`/l/${b.items[0].id}?`);
+    // Drafts are not listed until sent.
+    expect((await j(await api("/messages"))).messages).toHaveLength(0);
+  });
+
+  it("the on-send step confirms a copy and keeps its id; grouping and tag are preserved", async () => {
+    const b = await j(await api("/messages/batch", "POST", { subject: "Teaser", tag: "Falcon", recipients: ["a@buyer.com", "b@buyer.com"] }));
+    const copy = b.items[0];
+    const reg = await j(await register({ id: ID, subject: "Teaser (edited)", recipients: [copy.recipient], candidateIds: ["nonexistent0000000000", copy.id] }));
+    expect(reg.id).toBe(copy.id);
+    const list = (await j(await api("/messages"))).messages;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: copy.id, subject: "Teaser (edited)", source: "individual", tag: "Falcon", groupId: b.groupId, state: "sent" });
+    expect((await api(`/messages/${ID}`)).status).toBe(404);
+    expect((await j(await api(`/messages?group=${b.groupId}`))).messages).toHaveLength(1);
+  });
+
+  it("an outside open confirms a copy that was sent without the on-send step", async () => {
+    const b = await j(await api("/messages/batch", "POST", { subject: "Teaser", recipients: ["a@buyer.com"] }));
+    const id = b.items[0].id;
+    await open(id, SENDER); // the sender's own compose window loading the pixel doesn't count
+    expect((await j(await api("/messages"))).messages).toHaveLength(0);
+    await env.DB.prepare("UPDATE messages SET sent_at = ?1 WHERE id = ?2").bind(AGO(), id).run();
+    await open(id);
+    const list = (await j(await api("/messages"))).messages;
+    expect(list[0]).toMatchObject({ id, status: "opened", recipients: ["a@buyer.com"] });
+  });
+
+  it("limits batch size", async () => {
+    const many = Array.from({ length: 51 }, (_, i) => `r${i}@buyer.com`);
+    expect((await api("/messages/batch", "POST", { recipients: many })).status).toBe(400);
   });
 });
 
-describe("retention", () => {
-  it("purges messages and events older than 90 days", async () => {
+describe("PATCH / DELETE /messages/:id and listing", () => {
+  it("updates fields including tag and sender", async () => {
+    await register({ id: ID, source: "mobile-compose" });
+    expect((await api(`/messages/${ID}`, "PATCH", { subject: "Updated", recipients: ["b@example.com"], tag: "Deal A", sender: "b@x.com" })).status).toBe(200);
+    expect(await one(ID)).toMatchObject({ subject: "Updated", recipients: ["b@example.com"], source: "mobile-compose", tag: "Deal A", sender: "b@x.com" });
+    await api(`/messages/${ID}`, "PATCH", { tag: null });
+    expect((await one(ID)).tag).toBeNull();
+  });
+
+  it("hides mobile drafts with no recipient, filters by tag, looks up by ids, deletes", async () => {
+    await register({ id: ID, source: "mobile-compose" });
+    await register({ id: ID2, recipients: ["a@example.com"], tag: "Deal A" });
+    expect((await j(await api("/messages"))).messages.map((m: any) => m.id)).toEqual([ID2]);
+    expect((await j(await api("/messages?tag=Deal%20A"))).messages).toHaveLength(1);
+    expect((await j(await api("/messages?tag=Other"))).messages).toHaveLength(0);
+    expect((await j(await api(`/messages?ids=${ID},${ID2},bad`))).messages).toHaveLength(2);
+    await open(ID2);
+    expect((await api(`/messages/${ID2}`, "DELETE")).status).toBe(200);
+    expect((await api(`/messages/${ID2}`)).status).toBe(404);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM opens").first<{ n: number }>())?.n).toBe(0);
+  });
+
+  it("loads events for more than 100 messages (D1 parameter limit)", async () => {
+    const now = Date.now();
+    await env.DB.batch(
+      Array.from({ length: 120 }, (_, i) =>
+        env.DB.prepare("INSERT INTO messages (id, user_id, sent_at, created_at, recipients) VALUES (?1, 'owner', ?2, ?2, '[\"a@b.co\"]')").bind(`bulk${String(i).padStart(16, "0")}`, now - i * 1000),
+      ),
+    );
+    const list = (await j(await api("/messages?limit=200"))).messages;
+    expect(list).toHaveLength(120);
+  });
+});
+
+describe("deals and engagement", () => {
+  it("scores recipients (unit)", () => {
+    const now = 100 * 86_400_000;
+    const s = (o: object) => ({ humanOpens: 0, uncertainOpens: 0, automatedOpens: 0, ignoredSenderOpens: 0, humanClicks: 0, automatedClicks: 0, firstHumanOpenAt: null, lastHumanOpenAt: null, lastActivityAt: null, ...o });
+    expect(messagePoints(s({ humanOpens: 1 }))).toBe(10);
+    expect(messagePoints(s({ humanOpens: 9, humanClicks: 1 }))).toBe(19 + 25);
+    expect(messagePoints(s({ uncertainOpens: 2 }))).toBe(3);
+    expect([tierFor(30), tierFor(10), tierFor(1), tierFor(0)]).toEqual(["hot", "warm", "cold", "none"]);
+    const r = scoreRecipients(
+      [
+        { recipients: ["Hot@buyer.com"], sentAt: now, summary: s({ humanOpens: 2, humanClicks: 1, lastActivityAt: now }) },
+        { recipients: ["shared1@buyer.com", "shared2@buyer.com"], sentAt: now, summary: s({ humanOpens: 1, lastActivityAt: now }) },
+        { recipients: ["old@buyer.com"], sentAt: now, summary: s({ humanOpens: 1, lastActivityAt: now - 10 * 86_400_000 }) },
+        { recipients: ["silent@buyer.com"], sentAt: now, summary: s({}) },
+      ],
+      now,
+    );
+    expect(r[0]).toMatchObject({ email: "hot@buyer.com", score: 38, tier: "hot", exact: true, opened: 1, clicked: 1 });
+    expect(r.find((x) => x.email === "shared1@buyer.com")).toMatchObject({ score: 5, tier: "cold", exact: false });
+    expect(r.find((x) => x.email === "old@buyer.com")).toMatchObject({ score: 4, tier: "cold" });
+    expect(r.at(-1)).toMatchObject({ email: "silent@buyer.com", score: 0, tier: "none" });
+  });
+
+  it("lists deals and ranks recipients within a deal", async () => {
+    await register({ id: ID, subject: "Teaser", recipients: ["a@buyer.com"], tag: "Falcon", sentAt: AGO(), links: ["https://example.com/t"] });
+    await register({ id: ID2, subject: "Teaser", recipients: ["b@buyer.com"], tag: "Falcon", sentAt: AGO() });
+    await register({ id: "untaggeduntagged0001", subject: "Other", recipients: ["c@buyer.com"] });
+    await open(ID);
+    const deals = (await j(await api("/deals"))).deals;
+    expect(deals).toHaveLength(1);
+    expect(deals[0]).toMatchObject({ tag: "Falcon", messages: 2, opened: 1, clicked: 0 });
+    const d = await j(await api("/deals/Falcon"));
+    expect(d.totals).toEqual({ messages: 2, opened: 1, clicked: 0 });
+    expect(d.recipients.map((r: any) => [r.email, r.tier])).toEqual([["a@buyer.com", "warm"], ["b@buyer.com", "none"]]);
+    expect((await api("/deals/Nope")).status).toBe(404);
+  });
+});
+
+describe("alerts", () => {
+  const SUB = {
+    endpoint: "https://web.push.apple.com/abc123",
+    keys: { p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", auth: "BTBZMqHH6r4Tts7J_aSIgg" },
+    origin: "https://dash.test",
+    label: "iPhone",
+  };
+
+  it("accepts only real push services", async () => {
+    expect(isPushEndpoint("https://fcm.googleapis.com/fcm/send/x")).toBe(true);
+    expect(isPushEndpoint("https://web.push.apple.com/x")).toBe(true);
+    expect(isPushEndpoint("https://evil.test/x")).toBe(false);
+    expect(isPushEndpoint("http://fcm.googleapis.com/x")).toBe(false);
+    expect((await api("/push/subscribe", "POST", { ...SUB, endpoint: "https://evil.test/x" })).status).toBe(400);
+    expect((await j(await api("/push/key"))).publicKey).toMatch(/^B[A-Za-z0-9_-]{86}$/);
+  });
+
+  it("sends one push + webhook on the first human open, and one on the first human click", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    vi.spyOn(http, "fetch").mockImplementation(async (url, init) => {
+      calls.push({ url, init: init! });
+      return new Response(null, { status: 201 });
+    });
+    await api("/push/subscribe", "POST", SUB);
+    await api("/me", "PATCH", { email: "mo@example.com", settings: { webhookUrl: "https://hooks.test/abc" } });
+    const reg = await j(await register({ id: ID, subject: "Teaser", recipients: ["a@buyer.com"], sentAt: Date.now() - 3 * 3_600_000, links: ["https://example.com/dataroom"] }));
+
+    await open(ID, APPLE); // uncertain: no alert
+    expect(calls).toHaveLength(0);
+    await open(ID); // first human open
+    await open(ID); // second: no further alert
+    expect(calls.map((c) => new URL(c.url).hostname)).toEqual(["web.push.apple.com", "hooks.test"]);
+    const push = calls[0].init;
+    const h = push.headers as Record<string, string>;
+    expect(h["Content-Encoding"]).toBe("aes128gcm");
+    expect(h.Authorization).toMatch(/^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=B[\w-]{86}$/);
+    expect((push.body as Uint8Array).length).toBeGreaterThan(100);
+    const hook = JSON.parse(calls[1].init.body as string);
+    expect(hook).toMatchObject({ kind: "open", title: "Opened: Teaser", messageId: ID, confidence: "high" });
+    expect(hook.body).toBe("a@buyer.com opened it 3 h after you sent it");
+
+    const t = new URL(reg.trackedLinks["https://example.com/dataroom"]);
+    await call(t.pathname + t.search, { headers: RECIPIENT, redirect: "manual" });
+    await call(t.pathname + t.search, { headers: RECIPIENT, redirect: "manual" });
+    expect(calls).toHaveLength(4);
+    expect(JSON.parse(calls[3].init.body as string)).toMatchObject({ kind: "click", body: "a@buyer.com clicked example.com/dataroom" });
+    const subs = (await j(await api("/push/subscriptions"))).subscriptions;
+    expect(subs[0].lastOk).toBeGreaterThan(0);
+  });
+
+  it("respects alertOnOpen = false and removes dead subscriptions", async () => {
+    const spy = vi.spyOn(http, "fetch").mockResolvedValue(new Response(null, { status: 410 }));
+    await api("/push/subscribe", "POST", SUB);
+    await api("/me", "PATCH", { settings: { alertOnOpen: false } });
+    await register({ id: ID, sentAt: AGO() });
+    await open(ID);
+    expect(spy).not.toHaveBeenCalled();
+    const test = await j(await api("/push/test", "POST"));
+    expect(test.push).toEqual([{ endpointHost: "web.push.apple.com", status: 410 }]);
+    expect((await j(await api("/push/subscriptions"))).subscriptions).toHaveLength(0);
+  });
+});
+
+describe("Web Push crypto", () => {
+  // RFC 8291, Appendix A / section 5 example.
+  const V = {
+    plaintext: "When I grow up, I want to be a watermelon",
+    asPublic: "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8",
+    asPrivate: "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw",
+    uaPublic: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+    uaPrivate: "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94",
+    auth: "BTBZMqHH6r4Tts7J_aSIgg",
+    salt: "DGv6ra1nlYgDCS1FRnbzlw",
+    expected:
+      "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN",
+  };
+  const jwk = (pub: string, priv: string) => {
+    const p = b64u.dec(pub);
+    return { kty: "EC", crv: "P-256", x: b64u.enc(p.slice(1, 33)), y: b64u.enc(p.slice(33, 65)), d: priv };
+  };
+
+  it("matches the RFC 8291 test vector", async () => {
+    const privateKey = await crypto.subtle.importKey("jwk", jwk(V.asPublic, V.asPrivate), { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    const publicKey = await crypto.subtle.importKey("raw", b64u.dec(V.asPublic), { name: "ECDH", namedCurve: "P-256" }, true, []);
+    const out = await encryptPayload(new TextEncoder().encode(V.plaintext), V.uaPublic, V.auth, {
+      salt: b64u.dec(V.salt),
+      localKeys: { privateKey, publicKey } as CryptoKeyPair,
+    });
+    expect(b64u.enc(out)).toBe(V.expected);
+  });
+
+  it("produces a VAPID token that verifies with the public key", async () => {
+    const keys = await getVapidKeys(env);
+    expect((await getVapidKeys(env)).publicKey).toBe(keys.publicKey); // stable once generated
+    const header = await vapidAuthorization("https://fcm.googleapis.com/fcm/send/abc", keys, "mailto:mo@example.com", 1_700_000_000_000);
+    const [, token, k] = /^vapid t=(.+), k=(.+)$/.exec(header)!;
+    expect(k).toBe(keys.publicKey);
+    const [h, c, s] = token.split(".");
+    const claims = JSON.parse(new TextDecoder().decode(b64u.dec(c)));
+    expect(claims).toEqual({ aud: "https://fcm.googleapis.com", exp: 1_700_000_000 + 12 * 3600, sub: "mailto:mo@example.com" });
+    const pub = await crypto.subtle.importKey("raw", b64u.dec(keys.publicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    expect(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, b64u.dec(s), new TextEncoder().encode(`${h}.${c}`))).toBe(true);
+  });
+});
+
+describe("digest", () => {
+  it("summarises the last 24 hours and what needs follow-up", async () => {
+    const now = Date.now();
+    await register({ id: ID, subject: "Fresh", recipients: ["a@buyer.com"], sentAt: AGO() });
+    await open(ID);
+    await env.DB.prepare(
+      "INSERT INTO messages (id, user_id, subject, recipients, sent_at, created_at) VALUES ('stale00000000000001', 'owner', 'Stale', '[\"s@buyer.com\"]', ?1, ?1), ('recent0000000000001', 'owner', 'Recent', '[\"r@buyer.com\"]', ?2, ?2)",
+    )
+      .bind(now - 5 * 86_400_000, now - 86_400_000 * 2)
+      .run();
+    const d = await j(await api("/digest"));
+    expect(d.sent).toBe(1);
+    expect(d.opened.map((m: any) => m.subject)).toEqual(["Fresh"]);
+    expect(d.clicked).toEqual([]);
+    expect(d.needsFollowUp.map((m: any) => m.subject)).toEqual(["Stale"]);
+  });
+
+  it("localDayHour handles time zones", () => {
+    const t = Date.UTC(2026, 10, 28, 3, 30); // 03:30 UTC
+    expect(localDayHour(t, "America/New_York")).toEqual({ day: "2026-11-27", hour: 22 });
+    expect(localDayHour(t, "Asia/Dubai")).toEqual({ day: "2026-11-28", hour: 7 });
+  });
+
+  it("is sent once per local day at the chosen hour", async () => {
+    const spy = vi.spyOn(http, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
+    await api("/me", "PATCH", { settings: { digestEnabled: true, digestHour: 8, timezone: "America/New_York", webhookUrl: "https://hooks.test/d" } });
+    await register({ id: ID, subject: "Fresh", recipients: ["a@buyer.com"], sentAt: AGO() });
+    const at = (h: number) => Date.UTC(2026, 10, 28, h + 5, 5); // New York is UTC-5 in November
+    // Make the message fall inside the digest's 24 h window for these fixed times.
+    await env.DB.prepare("UPDATE messages SET sent_at = ?1").bind(at(8) - 3_600_000).run();
+    expect(await runDigests(env, at(7))).toBe(0); // too early
+    expect(await runDigests(env, at(8))).toBe(1);
+    expect(await runDigests(env, at(9))).toBe(0); // already sent today
+    expect(await runDigests(env, at(8) + 86_400_000)).toBe(0); // next day, nothing happened: skipped, not sent empty
+    await env.DB.prepare("UPDATE messages SET sent_at = ?1").bind(at(8) + 2 * 86_400_000 - 3_600_000).run();
+    expect(await runDigests(env, at(8) + 2 * 86_400_000)).toBe(1); // a day with activity
+    expect(spy).toHaveBeenCalledTimes(2);
+    const body = JSON.parse(spy.mock.calls[0][1]!.body as string);
+    expect(body).toMatchObject({ kind: "digest", body: "1 sent · 0 opened · 0 clicked" });
+  });
+});
+
+describe("signatures", () => {
+  const put = (email: string, html: string, key = KEY) => api(`/signatures/${encodeURIComponent(email)}`, "PUT", { html }, key);
+
+  it("stores one signature per address per account and returns it on register", async () => {
+    expect((await put("Mo@Example.com", '<b>Mo</b><br><a href="https://x.test">x</a>')).status).toBe(200);
+    expect((await j(await api("/signatures/mo%40example.com"))).html).toContain("<b>Mo</b>");
+    expect((await j(await register({ id: ID, sender: "mo@example.com" }))).signature).toContain("<b>Mo</b>");
+    const other = await newUser();
+    expect((await api("/signatures/mo%40example.com", "GET", undefined, other.key)).status).toBe(404);
+  });
+
+  it("rejects unsafe HTML and bad addresses", async () => {
+    expect((await put("mo@example.com", '<img src=x onerror="alert(1)">')).status).toBe(400);
+    expect((await put("not-an-email", "<b>x</b>")).status).toBe(400);
+  });
+});
+
+describe("diagnostics and retention", () => {
+  it("POST /diag requires the API key and stores reports", async () => {
+    expect((await call("/diag", { method: "POST", body: "{}" })).status).toBe(401);
+    expect((await api("/diag", "POST", { handler: "x" })).status).toBe(204);
+  });
+
+  it("purges old messages, unsent individual copies and empty mobile drafts", async () => {
     const now = Date.now();
     const old = now - 91 * 86_400_000;
+    const week = now - 8 * 86_400_000;
     await env.DB.batch([
       env.DB.prepare("INSERT INTO messages (id, sent_at, created_at) VALUES ('oldoldoldoldoldold', ?1, ?1)").bind(old),
-      env.DB.prepare(
-        "INSERT INTO opens (message_id, opened_at, classification) VALUES ('oldoldoldoldoldold', ?1, 'human')",
-      ).bind(old),
+      env.DB.prepare("INSERT INTO opens (message_id, opened_at, classification) VALUES ('oldoldoldoldoldold', ?1, 'human')").bind(old),
+      env.DB.prepare("INSERT INTO messages (id, sent_at, created_at, state) VALUES ('draftdraftdraft0001', ?1, ?1, 'draft')").bind(week),
+      env.DB.prepare("INSERT INTO messages (id, sent_at, created_at, source) VALUES ('mobilemobile00000001', ?1, ?1, 'mobile-compose')").bind(week),
       env.DB.prepare("INSERT INTO messages (id, sent_at, created_at) VALUES ('newnewnewnewnewnew', ?1, ?1)").bind(now),
     ]);
     await purgeOld(env, now);
     const ids = (await env.DB.prepare("SELECT id FROM messages").all()).results.map((r: any) => r.id);
     expect(ids).toEqual(["newnewnewnewnewnew"]);
-    const opens = await env.DB.prepare("SELECT COUNT(*) AS n FROM opens").first<{ n: number }>();
-    expect(opens?.n).toBe(0);
-  });
-});
-
-describe("classify()", () => {
-  const base = { ip: "1.2.3.4", userAgent: RECIPIENT_UA, asn: null, asOrg: null };
-  const t0 = 1_000_000;
-  it.each([
-    [{ asOrg: "Mimecast Ltd" }, "security_scanner:mimecast"],
-    [{ asOrg: "Proofpoint, Inc." }, "security_scanner:proofpoint"],
-    [{ asOrg: "Microsoft Corporation" }, "security_scanner:microsoft_defender"],
-    [{ asOrg: "Apple Inc." }, "apple_mpp"],
-    [{ asOrg: "Google LLC" }, "google_network"],
-    [{ userAgent: "python-requests/2.31" }, "bot_user_agent"],
-  ])("%o -> %s", (over, reason) => {
-    expect(classify({ ...base, ...over }, t0 + 60_000, t0, 10_000)).toEqual({ classification: "automated", reason });
-  });
-  it("treats a normal browser after the window as human", () => {
-    expect(classify(base, t0 + 10_000, t0, 10_000).classification).toBe("human");
-  });
-});
-
-describe("POST /diag", () => {
-  it("requires the API key and accepts reports", async () => {
-    expect((await call("/diag", { method: "POST", body: "{}" })).status).toBe(401);
-    const ok = await call("/diag", { method: "POST", headers: AUTH, body: JSON.stringify({ handler: "x" }) });
-    expect(ok.status).toBe(204);
-  });
-});
-
-describe("signatures", () => {
-  const put = (email: string, html: string) =>
-    call(`/signatures/${encodeURIComponent(email)}`, { method: "PUT", headers: AUTH, body: JSON.stringify({ html }) });
-
-  it("stores one signature per address (case-insensitive) and returns it on register", async () => {
-    expect((await put("Mo@Example.com", "<b>Mo</b><br><a href=\"https://x.test\">x</a>")).status).toBe(200);
-    const got = (await (await call("/signatures/mo%40example.com", { headers: AUTH })).json()) as any;
-    expect(got.html).toContain("<b>Mo</b>");
-    const reg = (await (await register({ id: ID, sender: "mo@example.com" })).json()) as any;
-    expect(reg.signature).toContain("<b>Mo</b>");
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM opens").first<{ n: number }>())?.n).toBe(0);
   });
 
-  it("rejects unsafe HTML, bad addresses and missing auth", async () => {
-    expect((await put("mo@example.com", '<img src=x onerror="alert(1)">')).status).toBe(400);
-    expect((await put("not-an-email", "<b>x</b>")).status).toBe(400);
-    expect((await call("/signatures/mo%40example.com")).status).toBe(401);
-  });
-
-  it("PATCH can change the sender", async () => {
-    await register({ id: ID, sender: "a@example.com" });
-    await call(`/messages/${ID}`, { method: "PATCH", headers: AUTH, body: JSON.stringify({ sender: "b@example.com" }) });
-    expect((await listOne(ID)).sender).toBe("b@example.com");
+  it("sanitizeSettings fills defaults", () => {
+    expect(sanitizeSettings({})).toMatchObject({ neverTrack: [], alertOnOpen: true, alertOnClick: true, digestEnabled: false });
   });
 });

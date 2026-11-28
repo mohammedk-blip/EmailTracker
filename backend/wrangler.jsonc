@@ -15,8 +15,8 @@
     }
   ],
 
-  // Daily purge of data older than RETENTION_DAYS (03:17 UTC).
-  "triggers": { "crons": ["17 3 * * *"] },
+  // 03:17 UTC daily: purge data older than RETENTION_DAYS. Hourly at :05: daily digests.
+  "triggers": { "crons": ["17 3 * * *", "5 * * * *"] },
 
   "vars": {
     // Origin(s) that host the add-in, comma separated. Must match the add-in's

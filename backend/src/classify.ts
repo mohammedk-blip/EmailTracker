@@ -1,12 +1,20 @@
 /**
- * Heuristics that separate real human opens/clicks from machine traffic.
+ * Decides how confident we are that a real person opened an email or clicked a link.
  *
- * None of these signals is perfect. They are written to err on the side of
- * labelling something "automated" when a well-known proxy or scanner is
- * involved, because a false "human open" is the more misleading mistake.
+ *   confidence  classification  meaning
+ *   high        human           ordinary mail client / browser on an ordinary network
+ *   medium      human           fetched through a mailbox provider's image proxy at open time
+ *                               (Gmail, Yahoo): almost certainly a real open, but the reader's
+ *                               IP, location and device are hidden
+ *   low         uncertain       Apple Mail Privacy Protection: Apple downloads images whether
+ *                               or not the mail is read, so this can't prove a read
+ *   none        automated       security scanners, bots, and anything within seconds of sending
+ *
+ * None of these signals is perfect; they err on the side of *not* claiming a human open.
  */
 
-export type Classification = "human" | "automated";
+export type Classification = "human" | "uncertain" | "automated";
+export type Confidence = "high" | "medium" | "low" | "none";
 
 export interface RequestFingerprint {
   ip: string | null;
@@ -17,6 +25,7 @@ export interface RequestFingerprint {
 
 export interface ClassifyResult {
   classification: Classification;
+  confidence: Confidence;
   reason: string | null;
 }
 
@@ -28,27 +37,20 @@ interface Rule {
 const ua = (re: RegExp) => (fp: RequestFingerprint) => re.test(fp.userAgent);
 const org = (re: RegExp) => (fp: RequestFingerprint) => !!fp.asOrg && re.test(fp.asOrg);
 
-/**
- * Ordered rules: the first match wins and its `reason` is stored.
- *
- * Apple Mail Privacy Protection (MPP): Apple prefetches remote images through
- * its own relays, with a bare "Mozilla/5.0" user agent, and the egress IPs
- * belong to Apple or to CDN partners. MPP fetches happen whether or not the
- * recipient reads the mail.
- *
- * Google: Gmail serves all images through "GoogleImageProxy" (ggpht.com).
- * Gmail fetches when the message is rendered, so it often *is* a real open,
- * but the IP/location are Google's and Gmail may also prefetch. We label it
- * automated to stay conservative.
- */
-const RULES: Rule[] = [
+const isProviderProxy: Rule[] = [
+  // Gmail serves images through "GoogleImageProxy" (ggpht.com) when the message is opened.
+  { reason: "google_image_proxy", test: ua(/GoogleImageProxy|ggpht\.com/i) },
+  { reason: "yahoo_image_proxy", test: ua(/YahooMailProxy/i) },
+];
+
+const isApplePrivacy: Rule[] = [
+  // Apple MPP prefetches through relays with a bare "Mozilla/5.0" user agent.
   { reason: "apple_mpp", test: (fp) => fp.userAgent.trim() === "Mozilla/5.0" },
   { reason: "apple_mpp", test: org(/\bapple\b/i) },
-  { reason: "google_image_proxy", test: ua(/GoogleImageProxy|ggpht\.com/i) },
-  // Gmail also scans/prefetches on delivery from Google's network with an ordinary
-  // Chrome user agent (seen in testing: an "open" 5 s after send from Google LLC).
-  { reason: "google_network", test: org(/\bgoogle\b/i) },
-  { reason: "yahoo_image_proxy", test: ua(/YahooMailProxy/i) },
+];
+
+/** Machines: never a person. First match wins. */
+const isAutomated: Rule[] = [
   { reason: "security_scanner:mimecast", test: (fp) => /mimecast/i.test(fp.userAgent) || org(/mimecast/i)(fp) },
   { reason: "security_scanner:proofpoint", test: (fp) => /proofpoint/i.test(fp.userAgent) || org(/proofpoint/i)(fp) },
   { reason: "security_scanner:barracuda", test: (fp) => /barracuda/i.test(fp.userAgent) || org(/barracuda/i)(fp) },
@@ -56,11 +58,12 @@ const RULES: Rule[] = [
   { reason: "security_scanner:trendmicro", test: org(/trend ?micro/i) },
   { reason: "security_scanner:sophos", test: org(/sophos/i) },
   { reason: "security_scanner:forcepoint", test: org(/forcepoint|websense/i) },
-  // Microsoft Defender for Office 365 / Safe Links / Safe Attachments
-  // detonate links and images from Microsoft-owned address space.
+  // Microsoft Defender for Office 365 / Safe Links detonate from Microsoft-owned address space.
   { reason: "security_scanner:microsoft_defender", test: org(/microsoft/i) },
   { reason: "security_scanner:microsoft_defender", test: ua(/Microsoft Office Protocol Discovery|ms-office; MSOffice 16|BingPreview/i) },
-  // Generic bots, link-preview fetchers and HTTP libraries.
+  // Gmail scanning on delivery comes from Google's network with an ordinary browser user agent
+  // (seen in testing 5 s after send). The image-proxy user agent is handled separately.
+  { reason: "google_network", test: (fp) => org(/\bgoogle\b/i)(fp) && !isProviderProxy.some((r) => r.test(fp)) },
   { reason: "bot_user_agent", test: ua(/bot\b|crawler|spider|preview|headless|python-requests|curl\/|wget\/|go-http-client|okhttp|java\/|libwww|httpclient|axios|node-fetch|scanner/i) },
   { reason: "empty_user_agent", test: (fp) => fp.userAgent.trim() === "" },
 ];
@@ -71,13 +74,20 @@ export function classify(
   sentAt: number,
   automatedWindowMs: number,
 ): ClassifyResult {
-  for (const rule of RULES) {
-    if (rule.test(fp)) return { classification: "automated", reason: rule.reason };
-  }
-  // Nobody reads an email within seconds of it being sent: this is almost
-  // always a gateway scanning or prefetching the message on delivery.
+  const auto = isAutomated.find((r) => r.test(fp));
+  if (auto) return { classification: "automated", confidence: "none", reason: auto.reason };
+
+  // Nobody reads an email within seconds of it being sent: a gateway is scanning or
+  // prefetching it on delivery. This also applies to provider proxies.
   if (eventAt - sentAt >= 0 && eventAt - sentAt < automatedWindowMs) {
-    return { classification: "automated", reason: "too_soon_after_send" };
+    return { classification: "automated", confidence: "none", reason: "too_soon_after_send" };
   }
-  return { classification: "human", reason: null };
+
+  const proxy = isProviderProxy.find((r) => r.test(fp));
+  if (proxy) return { classification: "human", confidence: "medium", reason: proxy.reason };
+
+  const apple = isApplePrivacy.find((r) => r.test(fp));
+  if (apple) return { classification: "uncertain", confidence: "low", reason: apple.reason };
+
+  return { classification: "human", confidence: "high", reason: null };
 }
