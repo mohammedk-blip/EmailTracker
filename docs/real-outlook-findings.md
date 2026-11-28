@@ -191,3 +191,9 @@ Found and fixed (deployed, smoke test 15/15):
 - "1 emails" on the Deals tab and "4 open(s)" in the email card now read "1 email" and "4 opens".
 
 A leftover test "Individual copies" card ("Local test individual 06:23") in this browser for the Granada mailbox was removed with "Remove copies" on the owner's say-so; the pane then showed only the tracking card.
+
+## Sign in with Microsoft (B7), 2026-11-28
+
+Dashboard, built-in browser, owner signed in with a key: **Connect my Microsoft account** opened Microsoft's sign-in, the owner chose the ElGwaily Kamal account, and the page showed "mohammed@elgwailykamal.com is now connected to your account. This browser no longer needs the key." and "Signed in with Microsoft as mohammed@elgwailykamal.com". On the tracker: one identity linked to the `owner` account, one session labelled "Dashboard", still a single user. The Emails tab still shows the same 18 sent / 11 read / 1 clicked, so the session sees the owner's existing data. The sign-in pop-up was not blocked here.
+
+Not yet tried: the Granada account (may need a Granada admin's approval the first time), the pane in Outlook on the web, Outlook for Mac, iPhone, and a brand-new person joining.
