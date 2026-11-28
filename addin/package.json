@@ -25,6 +25,7 @@
     "deploy": "TRACKER_API_URL=https://outlook-tracker.mohammedk.workers.dev ADDIN_PUBLIC_URL=https://outlook-tracker-addin.mohammedk.workers.dev/ webpack --mode production && npx --yes wrangler@4 deploy"
   },
   "dependencies": {
+    "@azure/msal-browser": "^5.30.0",
     "@fluentui/react-components": "^9.55.1",
     "@fluentui/react-icons": "^2.0.264",
     "core-js": "^3.36.0",

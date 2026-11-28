@@ -123,6 +123,21 @@ export async function authenticate(req: Request, env: Env, ctx?: ExecutionContex
         .run();
       row = await env.DB.prepare("SELECT * FROM users WHERE id = 'owner'").first<UserRow>();
     }
+  } else if (key.startsWith(SESSION_PREFIX)) {
+    // A session from "Sign in with Microsoft".
+    const hash = await sha256Hex(key);
+    const now = Date.now();
+    const sess = await env.DB.prepare("SELECT user_id, last_seen, expires_at FROM sessions WHERE token_hash = ?1")
+      .bind(hash)
+      .first<{ user_id: string; last_seen: number; expires_at: number }>();
+    if (!sess || sess.expires_at < now) return null;
+    row = await env.DB.prepare("SELECT * FROM users WHERE id = ?1").bind(sess.user_id).first<UserRow>();
+    if (row && now - sess.last_seen > DAY_MS) {
+      // Sliding expiry: a session in regular use never runs out.
+      const p = env.DB.prepare("UPDATE sessions SET last_seen = ?1, expires_at = ?2 WHERE token_hash = ?3").bind(now, now + SESSION_DAYS * DAY_MS, hash).run();
+      if (ctx) ctx.waitUntil(p.catch(() => undefined));
+      else await p.catch(() => undefined);
+    }
   } else {
     if (key.length < 24) return null;
     row = await env.DB.prepare("SELECT * FROM users WHERE key_hash = ?1").bind(await sha256Hex(key)).first<UserRow>();
@@ -139,7 +154,28 @@ export async function authenticate(req: Request, env: Env, ctx?: ExecutionContex
 
 export const newApiKey = () => `etk_${randomHex(32)}`;
 
-function publicUser(u: User) {
+const SESSION_PREFIX = "ets_";
+/** A session unused for this long stops working. */
+export const SESSION_DAYS = 180;
+
+/** Creates a session for a user and returns its token (shown once; only the hash is stored). */
+export async function newSession(env: Env, userId: string, label: string, now = Date.now()): Promise<string> {
+  const token = `${SESSION_PREFIX}${randomHex(32)}`;
+  await env.DB.prepare("INSERT INTO sessions (token_hash, user_id, label, created_at, last_seen, expires_at) VALUES (?1, ?2, ?3, ?4, ?4, ?5)")
+    .bind(await sha256Hex(token), userId, label, now, now + SESSION_DAYS * DAY_MS)
+    .run();
+  return token;
+}
+
+/** POST /auth/signout: ends the session the request was made with (keys are not affected). */
+export async function handleSignOut(req: Request, env: Env): Promise<Response> {
+  const m = /^Bearer\s+(.+)$/i.exec(req.headers.get("Authorization") ?? "");
+  const key = m?.[1].trim() ?? "";
+  if (key.startsWith(SESSION_PREFIX)) await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?1").bind(await sha256Hex(key)).run();
+  return json({ ok: true });
+}
+
+export function publicUser(u: User) {
   return { id: u.id, name: u.name, email: u.email, role: u.role, settings: u.settings };
 }
 
@@ -174,12 +210,14 @@ export async function handleUsers(req: Request, env: Env, user: User, sub: strin
   if (!sub && req.method === "GET") {
     const rows = await env.DB.prepare(
       `SELECT u.id, u.name, u.email, u.role, u.created_at, u.last_seen,
-              (SELECT COUNT(*) FROM messages m WHERE m.user_id = u.id AND m.state = 'sent') AS messages
+              (SELECT COUNT(*) FROM messages m WHERE m.user_id = u.id AND m.state = 'sent') AS messages,
+              (SELECT group_concat(i.email, ', ') FROM identities i WHERE i.user_id = u.id) AS microsoft
        FROM users u ORDER BY u.created_at`,
-    ).all<{ id: string; name: string; email: string | null; role: string; created_at: number; last_seen: number | null; messages: number }>();
+    ).all<{ id: string; name: string; email: string | null; role: string; created_at: number; last_seen: number | null; messages: number; microsoft: string | null }>();
     return json({
       users: (rows.results ?? []).map((r) => ({
         id: r.id, name: r.name, email: r.email, role: r.role, createdAt: r.created_at, lastSeen: r.last_seen, messages: r.messages,
+        microsoft: r.microsoft ? r.microsoft.split(", ") : [],
       })),
     });
   }
@@ -207,6 +245,14 @@ export async function handleUsers(req: Request, env: Env, user: User, sub: strin
     return r.meta.changes ? json({ apiKey: key }) : json({ error: "not_found" }, 404);
   }
 
+  if (sub && !action && req.method === "PATCH") {
+    const body = await readJson<{ role?: unknown }>(req);
+    if (!body || (body.role !== "admin" && body.role !== "member")) return json({ error: "invalid_role" }, 400);
+    if (sub === "owner" || sub === user.id) return json({ error: "cannot_change_this_user" }, 400);
+    const r = await env.DB.prepare("UPDATE users SET role = ?1 WHERE id = ?2").bind(body.role, sub).run();
+    return r.meta.changes ? json({ ok: true, role: body.role }) : json({ error: "not_found" }, 404);
+  }
+
   if (sub && !action && req.method === "DELETE") {
     if (sub === "owner" || sub === user.id) return json({ error: "cannot_delete_this_user" }, 400);
     const exists = await env.DB.prepare("SELECT 1 FROM users WHERE id = ?1").bind(sub).first();
@@ -218,6 +264,8 @@ export async function handleUsers(req: Request, env: Env, user: User, sub: strin
       env.DB.prepare("DELETE FROM signatures WHERE user_id = ?1").bind(sub),
       env.DB.prepare("DELETE FROM sender_fingerprints WHERE user_id = ?1").bind(sub),
       env.DB.prepare("DELETE FROM push_subscriptions WHERE user_id = ?1").bind(sub),
+      env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(sub),
+      env.DB.prepare("DELETE FROM identities WHERE user_id = ?1").bind(sub),
       env.DB.prepare("DELETE FROM users WHERE id = ?1").bind(sub),
     ]);
     return json({ ok: true });

@@ -273,3 +273,42 @@ The API can stay on `workers.dev`; only the URLs inside emails change. Old email
 * **Push notifications depend on the device.** They need a browser that supports Web Push; on iPhone and iPad the dashboard must be installed to the Home Screen. Delivery to real devices has not been tested from the build environment.
 * **Tested with a simulated Outlook.** The automated tests (`e2e/`) fake Outlook's API. On-send tracking, mobile signatures and From-switching have also been exercised in real Outlook clients; Send individually and the read-status tab have not yet.
 * **Tracking may need consent.** Under GDPR / ePrivacy (UK and EU), tracking pixels can require the recipient's consent or at least a privacy notice. Check this with counsel before using it on counterparties, and use the never-track list for anyone who must not be tracked.
+
+## Sign in with Microsoft
+
+People can sign in with their work Microsoft account instead of pasting a key. It is switched off
+until `MS_CLIENT_ID` is set on the backend; keys keep working either way.
+
+**How it behaves**
+
+- Settings > Connection shows **Sign in with Microsoft**. Inside Outlook it uses the account Outlook
+  is already signed in with; on the dashboard it opens Microsoft's sign-in window.
+- Anyone whose work sign-in name is on a domain in `ALLOWED_DOMAINS` gets a member account the first
+  time they sign in. Other domains, personal Microsoft accounts and guest accounts are refused.
+- If a key is already saved, the button reads **Connect my Microsoft account** and links that
+  Microsoft account to the existing tracker account (emails and settings stay). One tracker account
+  can have several Microsoft accounts, for example the same person in two organisations.
+- The tracker stores the Microsoft tenant id, object id and sign-in name, and its own session token
+  as a hash. It never sees a password and asks Microsoft for no mailbox access.
+- A session unused for 180 days stops working. Removing a person in Settings > Team ends their
+  sessions at once. Admins can make someone an admin or a member there.
+- Outlook mobile and older Outlook for Windows pick the session up from the mailbox's roaming
+  settings after one sign-in in Outlook on the web or the new Outlook.
+
+**One-time setup (the owner does this; about five minutes)**
+
+1. Go to <https://entra.microsoft.com> > Applications > App registrations > New registration.
+2. Name: `Email Tracker`. Supported account types: **Accounts in any organizational directory
+   (multitenant)**.
+3. Redirect URI: platform **Single-page application**, value
+   `https://<add-in host>/auth-redirect.html`. Register.
+4. In Authentication, add a second Single-page application redirect URI:
+   `brk-multihub://<add-in host>` (this is what lets Outlook sign in without a pop-up).
+5. Copy the **Application (client) ID** from the Overview page into `MS_CLIENT_ID` in
+   `backend/wrangler.jsonc`. It is not a secret.
+6. Export the live database, apply migration `0006_microsoft_sign_in.sql`, deploy the backend and
+   the add-in, run the smoke test.
+7. Each organisation's admin may be asked to approve the app the first time someone from that
+   organisation signs in. The app asks only for sign-in (`openid`, `profile`).
+
+No client secret is needed and none should be created.

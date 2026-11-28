@@ -26,7 +26,15 @@
     "AUTOMATED_WINDOW_SECONDS": "10",
     // "ip_or_ua_network" (same IP, or same user agent on the same network) | "ip_or_ua" | "ip" | "off"
     "SENDER_MATCH": "ip_or_ua_network",
-    "SENDER_FINGERPRINT_DAYS": "30"
+    "SENDER_FINGERPRINT_DAYS": "30",
+    // Sign in with Microsoft (README, "Sign in with Microsoft"). People whose work sign-in name is
+    // on one of these domains can sign in and get an account; everyone else is refused.
+    "ALLOWED_DOMAINS": "elgwailykamal.com,granadafunds.com"
+    // Application (client) ID of the Entra app registration. Not a secret. Sign-in stays switched
+    // off until this is set (add a comma after the line above when you do):
+    // "MS_CLIENT_ID": "00000000-0000-0000-0000-000000000000"
+    // Optional: only these Microsoft organisations (tenant ids, comma separated) may sign in.
+    // "MS_ALLOWED_TENANTS": ""
     // Optional custom tracking domain(s) for the URLs inside emails: a JSON map from the
     // sender's email domain to an origin, "*" = default. Each origin must be a custom domain
     // of this Worker (the domain's DNS has to be on Cloudflare). Example:

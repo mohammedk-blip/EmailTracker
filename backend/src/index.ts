@@ -1,4 +1,5 @@
-import { authenticate, handleMe, handleUsers, neverTrackMatches, type User } from "./auth";
+import { authenticate, handleMe, handleSignOut, handleUsers, neverTrackMatches, type User } from "./auth";
+import { handleAuthConfig, handleMicrosoftSignIn } from "./microsoft";
 import { classify, type RequestFingerprint } from "./classify";
 import { scoreRecipients } from "./engagement";
 import { loadMessages, VISIBLE } from "./messages";
@@ -525,6 +526,7 @@ export async function purgeOld(env: Env, now = Date.now()): Promise<void> {
     env.DB.prepare("DELETE FROM messages WHERE state = 'draft' AND created_at < ?1").bind(draftCutoff),
     env.DB.prepare("DELETE FROM messages WHERE source = 'mobile-compose' AND recipients = '[]' AND created_at < ?1").bind(draftCutoff),
     env.DB.prepare("DELETE FROM sender_fingerprints WHERE last_seen < ?1").bind(fpCutoff),
+    env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?1").bind(Date.now()),
     env.DB.prepare("DELETE FROM push_subscriptions WHERE fail_count >= 10"),
     env.DB.prepare("DELETE FROM diag WHERE created_at < ?1").bind(now - 7 * DAY_MS),
   ]);
@@ -614,6 +616,24 @@ export default {
     if (click && req.method === "GET") return handleClick(req, env, ctx, click[1], url, now);
 
     if (path === "/health") return json({ ok: true });
+
+    // Sign-in: reachable without a key, from the add-in's origin only (CORS).
+    if (path === "/auth/config" || path === "/auth/microsoft" || path === "/auth/signout") {
+      const cors = corsHeaders(req, env);
+      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+      let res: Response;
+      try {
+        if (path === "/auth/config") res = req.method === "GET" ? handleAuthConfig(env) : json({ error: "method_not_allowed" }, 405);
+        else if (path === "/auth/signout") res = req.method === "POST" ? await handleSignOut(req, env) : json({ error: "method_not_allowed" }, 405);
+        else res = await handleMicrosoftSignIn(req, env, await authenticate(req, env, ctx), now);
+      } catch (e) {
+        console.error("auth error", e);
+        res = json({ error: "internal_error" }, 500);
+      }
+      const out = new Response(res.body, res);
+      for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
+      return out;
+    }
 
     if (API_ROOTS.has(path.split("/")[1] ?? "")) {
       const cors = corsHeaders(req, env);
