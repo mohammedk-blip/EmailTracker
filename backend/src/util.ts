@@ -37,6 +37,8 @@ export interface Env {
 }
 
 export const DAY_MS = 86_400_000;
+/** Opens and clicks kept per email (each kind). Further hits are answered but not stored. */
+export const MAX_EVENTS_PER_MESSAGE = 500;
 export const HOUR_MS = 3_600_000;
 export const ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

@@ -158,11 +158,11 @@ export async function loadMessages(
     const [opens, clicks] = await env.DB.batch<EventRow>([
       env.DB.prepare(
         `SELECT message_id, opened_at AS at, ip, user_agent, country, as_org, classification, confidence, reason
-         FROM opens WHERE message_id IN (${ph}) ORDER BY opened_at`,
+         FROM opens WHERE message_id IN (${ph}) ORDER BY opened_at LIMIT 20000`,
       ).bind(...ids),
       env.DB.prepare(
         `SELECT message_id, clicked_at AS at, ip, user_agent, country, as_org, classification, confidence, reason, url
-         FROM clicks WHERE message_id IN (${ph}) ORDER BY clicked_at`,
+         FROM clicks WHERE message_id IN (${ph}) ORDER BY clicked_at LIMIT 20000`,
       ).bind(...ids),
     ]);
     for (const e of opens.results ?? []) push(openMap, e);

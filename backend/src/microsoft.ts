@@ -21,10 +21,12 @@ interface Jwk extends JsonWebKey {
   kid?: string;
 }
 let jwksCache: { at: number; keys: Jwk[] } | null = null;
+// (lastForcedRefresh is declared below, next to the other limits.)
 
 /** Test hook: forget cached Microsoft signing keys. */
 export function resetJwksCache(): void {
   jwksCache = null;
+  lastForcedRefresh = 0;
 }
 
 async function signingKeys(force = false): Promise<Jwk[]> {
@@ -67,6 +69,15 @@ const allowedTenants = (env: Env): string[] =>
 
 export const microsoftEnabled = (env: Env): boolean => GUID_RE.test(env.MS_CLIENT_ID ?? "") && allowedDomains(env).length > 0;
 
+/** Reasons a token is refused that are safe to show; anything else is reported as "invalid_token". */
+const KNOWN_REASONS = new Set([
+  "malformed_token", "unsupported_token", "unknown_signing_key", "bad_signature", "wrong_audience", "missing_claims", "wrong_issuer",
+  "token_expired", "token_not_yet_valid", "token_too_old", "not_an_id_token", "personal_account", "tenant_not_allowed", "no_sign_in_name",
+]);
+/** An ID token must be fresh: this limits how long a captured one could be replayed. */
+const MAX_TOKEN_AGE_S = 600;
+let lastForcedRefresh = 0;
+
 /** Verifies a Microsoft ID token. Throws an Error whose message is a short machine-readable reason. */
 export async function verifyMicrosoftIdToken(env: Env, token: string, nowMs = Date.now()): Promise<MicrosoftIdentity> {
   const parts = token.split(".");
@@ -82,7 +93,12 @@ export async function verifyMicrosoftIdToken(env: Env, token: string, nowMs = Da
   if (header.alg !== "RS256" || !header.kid) throw new Error("unsupported_token");
 
   let jwk = (await signingKeys()).find((k) => k.kid === header.kid);
-  if (!jwk) jwk = (await signingKeys(true)).find((k) => k.kid === header.kid); // Microsoft rotated its keys
+  if (!jwk && Date.now() - lastForcedRefresh > 5 * 60_000) {
+    // Microsoft rotated its keys. At most one forced refresh every five minutes, so a stream of
+    // made-up key ids can't make the tracker hammer Microsoft.
+    lastForcedRefresh = Date.now();
+    jwk = (await signingKeys(true)).find((k) => k.kid === header.kid);
+  }
   if (!jwk) throw new Error("unknown_signing_key");
   const key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", ext: true }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
   const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64uToBytes(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
@@ -96,6 +112,9 @@ export async function verifyMicrosoftIdToken(env: Env, token: string, nowMs = Da
   if (c.iss !== `https://login.microsoftonline.com/${tid}/v2.0`) throw new Error("wrong_issuer");
   if (typeof c.exp !== "number" || c.exp + SKEW_S < now) throw new Error("token_expired");
   if (typeof c.nbf === "number" && c.nbf - SKEW_S > now) throw new Error("token_not_yet_valid");
+  if (typeof c.iat !== "number" || now - c.iat > MAX_TOKEN_AGE_S + SKEW_S) throw new Error("token_too_old");
+  // Access tokens for an API of this app would share the audience: only sign-in tokens are accepted.
+  if (c.scp !== undefined || c.roles !== undefined) throw new Error("not_an_id_token");
   if (tid === CONSUMER_TENANT) throw new Error("personal_account");
   const tenants = allowedTenants(env);
   if (tenants.length && !tenants.includes(tid)) throw new Error("tenant_not_allowed");
@@ -133,7 +152,7 @@ export async function handleMicrosoftSignIn(req: Request, env: Env, current: Use
   } catch (e) {
     const reason = e instanceof Error ? e.message : "invalid_token";
     if (/^jwks /.test(reason)) return json({ error: "microsoft_unreachable" }, 503);
-    return json({ error: "invalid_token", reason }, 401);
+    return json({ error: "invalid_token", reason: KNOWN_REASONS.has(reason) ? reason : "invalid_token" }, 401);
   }
   if (!domainAllowed(env, who.email)) {
     return json({ error: "domain_not_allowed", detail: `${who.email.split("@")[1]} is not on this tracker's list of allowed domains.` }, 403);
@@ -154,9 +173,13 @@ export async function handleMicrosoftSignIn(req: Request, env: Env, current: Use
   if (!user) {
     if (current) user = current;
     else {
-      // Someone an admin added by email before they first signed in.
-      const byEmail = await env.DB.prepare("SELECT id FROM users WHERE lower(email) = ?1 ORDER BY created_at LIMIT 1").bind(who.email).first<{ id: string }>();
-      if (byEmail) user = await getUser(env, byEmail.id);
+      // Someone an admin added by email before they first signed in. Only the admin-set invite
+      // address counts, never the `email` field, which people can edit themselves.
+      const invited = await env.DB.prepare("SELECT id FROM users WHERE lower(invite_email) = ?1 LIMIT 1").bind(who.email).first<{ id: string }>();
+      if (invited) {
+        user = await getUser(env, invited.id);
+        await env.DB.prepare("UPDATE users SET invite_email = NULL WHERE id = ?1").bind(invited.id).run();
+      }
     }
     if (!user) {
       const id = `u_${randomHex(8)}`;

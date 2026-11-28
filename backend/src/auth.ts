@@ -231,7 +231,11 @@ export async function handleUsers(req: Request, env: Env, user: User, sub: strin
     const role = body.role === "admin" ? "admin" : "member";
     const id = `u_${randomHex(8)}`;
     const key = newApiKey();
-    await env.DB.prepare("INSERT INTO users (id, name, email, role, key_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+    // `invite_email` is what "Sign in with Microsoft" matches on. Only this admin route sets it.
+    if (email && (await env.DB.prepare("SELECT 1 FROM users WHERE lower(invite_email) = ?1").bind(email).first())) {
+      return json({ error: "already_invited", detail: "Someone was already added with that email address." }, 409);
+    }
+    await env.DB.prepare("INSERT INTO users (id, name, email, invite_email, role, key_hash, created_at) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6)")
       .bind(id, name, email, role, await sha256Hex(key), now)
       .run();
     // The key is shown once; only its hash is stored.
@@ -242,6 +246,8 @@ export async function handleUsers(req: Request, env: Env, user: User, sub: strin
     if (sub === "owner") return json({ error: "owner_key_is_a_secret", detail: "Change the owner key with `wrangler secret put API_KEY`." }, 400);
     const key = newApiKey();
     const r = await env.DB.prepare("UPDATE users SET key_hash = ?1 WHERE id = ?2").bind(await sha256Hex(key), sub).run();
+    // A new key is issued when the old one may have leaked: end the person's sign-ins too.
+    await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?1").bind(sub).run();
     return r.meta.changes ? json({ apiKey: key }) : json({ error: "not_found" }, 404);
   }
 

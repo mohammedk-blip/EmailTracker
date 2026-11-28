@@ -13,12 +13,12 @@ import {
   Text,
 } from "@fluentui/react-components";
 import { putSignature, type Account } from "../../shared/api";
-import { inOutlook, saveSettings, type TrackerSettings } from "../../shared/config";
+import { apiOrigin, inOutlook, saveSettings, validApiUrl, type TrackerSettings } from "../../shared/config";
 import { isComposeMode, senderEmail } from "../../shared/mailbox";
 import { reportPaneError } from "../../shared/report";
 import { MAX_SIGNATURE_CHARS } from "../../shared/signature";
 import { isSession, microsoftClientId, signInWithMicrosoft, signOut } from "../../shared/msSignIn";
-import { AccountForm, PushSettings, TeamSettings } from "./AccountSettings";
+import { AccountForm, ConnectedApps, PushSettings, TeamSettings } from "./AccountSettings";
 import SignatureEditor from "./SignatureEditor";
 import { useCommonStyles } from "./common";
 
@@ -29,6 +29,13 @@ interface Props {
   accountError: string | null;
   onAccount: (a: Account) => void;
 }
+
+const AccountItem: React.FC<{ value: string; title: string; children: React.ReactNode }> = ({ value, title, children }) => (
+  <AccordionItem value={value}>
+    <AccordionHeader>{title}</AccordionHeader>
+    <AccordionPanel>{children}</AccordionPanel>
+  </AccordionItem>
+);
 
 const SettingsPanel: React.FC<Props> = ({ settings, onSaved, account, accountError, onAccount }) => {
   const styles = useCommonStyles();
@@ -93,7 +100,17 @@ const SettingsPanel: React.FC<Props> = ({ settings, onSaved, account, accountErr
   const save = async () => {
     try {
       const clean = { ...s, apiUrl: s.apiUrl.trim().replace(/\/+$/, ""), apiKey: s.apiKey.trim() };
-      if (!/^https?:\/\//.test(clean.apiUrl)) throw new Error("Backend URL must start with https://");
+      if (!validApiUrl(clean.apiUrl)) throw new Error("Backend URL must start with https://");
+      // A key or sign-in belongs to one tracker. If the address changes, the old one is not sent to
+      // the new address: it has to be entered (or signed in) again there.
+      if (apiOrigin(clean) !== apiOrigin(settings) && clean.apiKey === settings.apiKey && settings.apiKey) {
+        clean.apiKey = "";
+        setS((p) => ({ ...p, apiKey: "" }));
+        await saveSettings(clean);
+        onSaved(clean);
+        setMsg({ ok: true, text: "Backend URL changed. For safety your key was not sent to the new address: enter the key for that tracker, or sign in again." });
+        return;
+      }
       if (clean.mobileSignatureHtml.length > MAX_SIGNATURE_CHARS)
         throw new Error(`Mobile signature is too large (${clean.mobileSignatureHtml.length} characters; limit ${MAX_SIGNATURE_CHARS}).`);
       await saveSettings(clean);
@@ -244,6 +261,12 @@ const SettingsPanel: React.FC<Props> = ({ settings, onSaved, account, accountErr
             <PushSettings settings={settings} inOutlook={outlook} />
           </AccordionPanel>
         </AccordionItem>
+      )}
+
+      {account && (
+        <AccountItem value="apps" title="Connected apps">
+          <ConnectedApps settings={settings} />
+        </AccountItem>
       )}
 
       {account?.role === "admin" && (

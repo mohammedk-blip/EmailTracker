@@ -8,6 +8,8 @@ import {
   patchMe,
   pushTest,
   rotateUserKey,
+  listConnectors,
+  disconnectConnector,
   setUserRole,
   type Account,
 } from "../../shared/api";
@@ -312,6 +314,55 @@ export function TeamSettings({ settings, account }: { settings: TrackerSettings;
         </Button>
       </div>
       <Note msg={msg} />
+    </div>
+  );
+}
+
+/** Apps (Claude) that were given access to this account through the connector, with a way to cut each off. */
+export function ConnectedApps({ settings }: { settings: TrackerSettings }) {
+  const styles = useCommonStyles();
+  const apps = useLoad(() => listConnectors(settings), [settings]);
+  const [msg, setMsg] = React.useState<Msg>(null);
+  const disconnect = async (id: string) => {
+    try {
+      setMsg(null);
+      await disconnectConnector(settings, id);
+      apps.reload();
+    } catch (e) {
+      reportPaneError("connectors.disconnect", e, {}, settings);
+      setMsg({ ok: false, text: errText(e) });
+    }
+  };
+  return (
+    <div className={styles.col}>
+      <Text size={200}>
+        Apps you allowed to read your tracked emails and register emails they send for you. Disconnecting one stops its access at once.
+      </Text>
+      {apps.data && apps.data.connectors.length === 0 && (
+        <Text size={200} className={styles.meta}>
+          No apps are connected.
+        </Text>
+      )}
+      {apps.data?.connectors.map((c) => (
+        <div key={c.id} className={styles.card}>
+          <div className={styles.spread}>
+            <Text weight="semibold" style={{ overflowWrap: "anywhere" }}>
+              {c.client}
+            </Text>
+            <Button size="small" onClick={() => disconnect(c.id)}>
+              Disconnect
+            </Button>
+          </div>
+          <Text size={200} className={styles.meta} block>
+            Connected {fmt(c.createdAt)}
+          </Text>
+        </div>
+      ))}
+      {msg && (
+        <MessageBar intent={msg.ok ? "success" : "error"}>
+          <MessageBarBody>{msg.text}</MessageBarBody>
+        </MessageBar>
+      )}
     </div>
   );
 }
