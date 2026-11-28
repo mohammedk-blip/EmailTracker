@@ -20,38 +20,49 @@ const pixelIds = (html) => [...html.matchAll(/localhost:8787\/o\/([A-Za-z0-9_-]+
   await page.getByRole('button', { name: 'Create individual drafts…' }).click();
   await page.getByText(/This prepares 3 separate drafts/).waitFor({ timeout: 8000 });
   await page.getByRole('button', { name: 'Prepare 3 drafts' }).click();
+  await page.getByText(/2 tracked copies are saved and waiting/).waitFor({ timeout: 15000 });
+  let note = await page.locator('body').innerText();
+  check('individual (compose): copies are saved, nothing opens and no Open buttons are offered', (await page.evaluate(() => window.__forms.length)) === 0 && (await page.getByRole('button', { name: 'Open draft' }).count()) === 0 && /click any email in your mail list/.test(note), note.slice(0, 300));
+  check('individual: never-track recipient is skipped and reported', note.includes('Skipped (never-track list): z@regulator.gov'));
+  const PENDING = 'trackerPendingCopies';
+  const saved = await page.evaluate((k) => localStorage.getItem(k), PENDING);
+  await page.screenshot({ path: 'compose.png', fullPage: true });
+  check('compose pane: no page errors', errors.length === 0, errors.join(' | '));
+  await page.context().close();
+
+  // The copies are opened from the pane once an email is being read (the only place Outlook allows it).
+  ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'read', { settings: SETTINGS, storage: { [PENDING]: saved } }));
   await page.getByText(/2 tracked copies are ready/).waitFor({ timeout: 15000 });
-  check('individual: nothing opens until asked', (await page.evaluate(() => window.__forms.length)) === 0);
+  check('individual (read): the saved copies are offered, nothing opens until asked', (await page.evaluate(() => window.__forms.length)) === 0);
   await page.getByRole('button', { name: 'Open draft' }).first().click();
   await page.waitForFunction(() => window.__forms.length === 1);
   check('individual: "Open draft" opens exactly one window', true);
   await page.getByRole('button', { name: 'Open all' }).click();
   await page.waitForFunction(() => window.__forms.length === 2, null, { timeout: 15000 });
   const forms = await page.evaluate(() => window.__forms);
-  const note = await page.locator('body').innerText();
-  check('individual: one draft per trackable recipient', forms.length === 2 && forms[0].toRecipients[0] === 'x@buyer-x.com' && forms[1].toRecipients[0] === 'y@buyer-y.com', JSON.stringify(forms.map((f) => f.toRecipients)));
-  check('individual: never-track recipient is skipped and reported', note.includes('Skipped (never-track list): z@regulator.gov'));
+  check('individual: one draft per trackable recipient', forms.length === 2 && forms[0].toRecipients[0] === 'x@buyer-x.com' && forms[1].toRecipients[0] === 'y@buyer-y.com' && forms[0].subject === 'Falcon teaser', JSON.stringify(forms.map((f) => f.toRecipients)));
   check('individual: signature block is left out of the copies, body kept', !forms[0].htmlBody.includes('MY-SIGNATURE') && forms[0].htmlBody.includes('Hello'), forms[0].htmlBody.slice(0, 300));
   const ids = forms.map((f) => pixelIds(f.htmlBody));
   check('individual: each draft has its own single pixel', ids[0].length === 1 && ids[1].length === 1 && ids[0][0] !== ids[1][0], JSON.stringify(ids));
   check('individual: links are tracked per recipient', forms[0].htmlBody.includes(`/l/${ids[0][0]}?u=`) && forms[1].htmlBody.includes(`/l/${ids[1][0]}?u=`));
   check('individual: copies stay hidden until sent', !api('/messages?limit=50').messages.some((m) => ids.flat().includes(m.id)));
-  await page.screenshot({ path: 'compose.png', fullPage: true });
-  check('compose pane: no page errors', errors.length === 0, errors.join(' | '));
+  await page.getByRole('button', { name: 'Open again' }).first().waitFor({ timeout: 5000 });
+  await page.getByRole('button', { name: 'Finished: remove from here' }).click();
+  await page.waitForFunction((k) => localStorage.getItem(k) === null, PENDING, { timeout: 5000 });
+  check('individual: opened copies are ticked and a finished set can be removed', (await page.getByTestId('pending-copies').count()) === 0);
+  check('individual (read) pane: no page errors', errors.length === 0, errors.join(' | '));
   await page.context().close();
 
   // ---- S3b: an error shown in the pane is also reported to the tracker (POST /diag), with no message content
-  ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'compose', { settings: { ...SETTINGS, diagnostics: true }, realCompose: true, to: ['x@buyer-x.com', 'y@buyer-y.com'], subject: 'Secret subject' }));
+  ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'read', { settings: { ...SETTINGS, diagnostics: true }, failNewMessageForm: 'Simulated Outlook refusal', storage: { [PENDING]: saved } }));
   const diag = [];
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/diag')) diag.push(r.postData() || ''); });
-  await page.getByRole('button', { name: 'Create individual drafts…' }).click();
-  await page.getByRole('button', { name: 'Prepare 2 drafts' }).click();
   await page.getByRole('button', { name: 'Open draft' }).first().click({ timeout: 15000 });
-  await page.getByText(/displayNewMessageForm is not a function/).waitFor({ timeout: 8000 });
+  await page.getByText(/Simulated Outlook refusal/).waitFor({ timeout: 8000 });
   await page.waitForTimeout(500);
   const rep = diag.map((d) => JSON.parse(d)).find((d) => d.handler === 'pane-error');
-  check('pane error: reported to the tracker with where it failed and what Outlook offers', !!rep && rep.where === 'compose.individual.openDraft' && /is not a function/.test(rep.error.message) && rep.client.surface === 'pane-compose' && rep.client.api.displayNewMessageFormAsync === 'undefined', JSON.stringify(rep || diag).slice(0, 400));
-  check('pane error: report has no subject or recipients', diag.length > 0 && !diag.some((d) => /Secret subject|buyer-x|buyer-y/.test(d)), diag.join(' ').slice(0, 300));
+  check('pane error: shown next to the recipient and reported to the tracker with where it failed', !!rep && rep.where === 'individual.openDraft' && /Simulated Outlook refusal/.test(rep.error.message) && rep.client.surface === 'pane-read' && rep.client.api.displayNewMessageFormAsync === 'function', JSON.stringify(rep || diag).slice(0, 400));
+  check('pane error: report has no subject, recipients or body', diag.length > 0 && !diag.some((d) => /Falcon teaser|buyer-x|buyer-y|Hello/.test(d)), diag.join(' ').slice(0, 300));
   await page.context().close();
 
   // ---- S4: on-send inside one of the individual drafts keeps its id

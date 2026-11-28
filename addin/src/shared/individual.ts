@@ -4,10 +4,17 @@
  * recipient, each with its own tracking pixel (and links), so opens and clicks are
  * known per person. One email can only carry one pixel, so separate copies are the
  * only way to tell recipients apart.
+ *
+ * Two steps, because of how Outlook works: the copies are PREPARED while composing (that is
+ * where the text and the recipients are), but Outlook only lets an add-in OPEN a new pre-filled
+ * message while the user is reading an email (`displayNewMessageForm*`: "Applicable Outlook
+ * mode: Read"; in compose mode the functions do not exist). So prepared copies are kept in the
+ * browser (pendingCopies.ts) and opened from the pane once any email is selected.
  */
 import { registerBatch } from "./api";
 import { ownOrigins, type TrackerSettings } from "./config";
-import { composeItem, getAllRecipients, getBodyHtml, getBodyType, getFromAddress, getSession, getSubject, mark, SESSION_TAG } from "./mailbox";
+import { composeItem, getAllRecipients, getBodyHtml, getBodyType, getFromAddress, getSession, getSubject, mark, senderEmail, SESSION_TAG } from "./mailbox";
+import { savePending, type PendingBatch } from "./pendingCopies";
 import { removeSignatureBlock } from "./signature";
 import { shouldTrackLinks } from "./trackFlow";
 import { appendPixel, extractLinks, rewriteLinks, stripTrackingPixels } from "./tracking";
@@ -22,10 +29,20 @@ export interface IndividualDraft {
   htmlBody: string;
 }
 
-export interface PreparedCopies {
-  drafts: IndividualDraft[];
-  /** Recipients left out because they are on the never-track list. */
-  skipped: string[];
+type NewMessageMailbox = {
+  displayNewMessageFormAsync?: (p: unknown, cb: (r: Office.AsyncResult<void>) => void) => void;
+  displayNewMessageForm?: (p: unknown) => void;
+};
+const newMessageMailbox = () => Office.context.mailbox as unknown as NewMessageMailbox;
+
+/** True where Outlook can open a new pre-filled message from the pane (while reading an email, not while composing). */
+export function canOpenDrafts(): boolean {
+  try {
+    const mb = newMessageMailbox();
+    return typeof mb.displayNewMessageFormAsync === "function" || typeof mb.displayNewMessageForm === "function";
+  } catch {
+    return false;
+  }
 }
 
 /** Opens one pre-filled compose window. Call from a click so the browser doesn't block the window. */
@@ -34,10 +51,7 @@ export function openDraft(d: IndividualDraft): Promise<void> {
 }
 
 function openCompose(params: { toRecipients: string[]; subject: string; htmlBody: string }): Promise<void> {
-  const mb = Office.context.mailbox as unknown as {
-    displayNewMessageFormAsync?: (p: unknown, cb: (r: Office.AsyncResult<void>) => void) => void;
-    displayNewMessageForm: (p: unknown) => void;
-  };
+  const mb = newMessageMailbox();
   mark(`openCompose: async=${typeof mb.displayNewMessageFormAsync} sync=${typeof mb.displayNewMessageForm}`);
   if (typeof mb.displayNewMessageFormAsync === "function") {
     return new Promise((resolve, reject) =>
@@ -46,8 +60,11 @@ function openCompose(params: { toRecipients: string[]; subject: string; htmlBody
       ),
     );
   }
-  mb.displayNewMessageForm(params);
-  return Promise.resolve();
+  if (typeof mb.displayNewMessageForm === "function") {
+    mb.displayNewMessageForm(params);
+    return Promise.resolve();
+  }
+  return Promise.reject(new Error("Outlook can only open a new draft while you're reading an email. Select any email, then open the copies from this pane."));
 }
 
 export async function previewIndividual(): Promise<{ recipients: string[]; subject: string }> {
@@ -57,11 +74,12 @@ export async function previewIndividual(): Promise<{ recipients: string[]; subje
 }
 
 /**
- * Registers one tracked copy per recipient and returns the drafts to open.
+ * Registers one tracked copy per recipient and keeps the prepared copies in this browser,
+ * ready to be opened from the pane (see the note at the top of this file).
  * `dropSignature`: leave the signature block out of the copies (Outlook usually adds the
  * default signature to new drafts itself, which would otherwise duplicate it).
  */
-export async function prepareIndividualCopies(s: TrackerSettings, dropSignature: boolean): Promise<PreparedCopies> {
+export async function prepareIndividualCopies(s: TrackerSettings, dropSignature: boolean): Promise<PendingBatch> {
   const item = composeItem();
   if ((await getBodyType(item)) !== Office.CoercionType.Html) throw new Error("This is a plain-text email; tracking needs HTML format.");
   const [rawHtml, subject, recipients, from, tag, withLinks] = await Promise.all([
@@ -81,12 +99,19 @@ export async function prepareIndividualCopies(s: TrackerSettings, dropSignature:
   const links = withLinks ? extractLinks(html, origins) : [];
 
   const batch = await registerBatch(s, { subject, recipients, sender: from, tag: tag || undefined, links });
-  return {
+  const pending: PendingBatch = {
+    id: batch.groupId,
+    mailbox: senderEmail() ?? "",
+    subject,
+    createdAt: Date.now(),
     skipped: batch.skipped,
-    drafts: batch.items.map((it) => ({
+    items: batch.items.map((it) => ({
       recipient: it.recipient,
-      subject,
+      id: it.id,
       htmlBody: appendPixel(withLinks ? rewriteLinks(html, it.trackedLinks) : html, it.pixelUrl),
     })),
   };
+  if (pending.items.length) savePending(pending);
+  mark(`individual: ${pending.items.length} copies saved for later (${batch.skipped.length} skipped)`);
+  return pending;
 }

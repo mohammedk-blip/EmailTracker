@@ -41,9 +41,14 @@ const UA_H = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTM
     ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'compose', { settings: S, to: ['p@smoke.example', 'q@smoke.example'], subject: 'Smoke split' }));
     await page.getByRole('button', { name: 'Create individual drafts…' }).click({ timeout: 20000 });
     await page.getByRole('button', { name: 'Prepare 2 drafts' }).click();
+    await page.getByText(/2 tracked copies are saved and waiting/).waitFor({ timeout: 20000 });
+    const saved = await page.evaluate(() => localStorage.getItem('trackerPendingCopies'));
+    const composeErrors = errors;
+    // prepared while composing, opened while reading (the only place Outlook allows it)
+    ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'read', { settings: S, storage: { trackerPendingCopies: saved } }));
     await page.getByRole('button', { name: 'Open all' }).click({ timeout: 20000 });
     await page.waitForFunction(() => window.__forms.length === 2, null, { timeout: 20000 });
-    check('deployed task pane: individual drafts', (await page.evaluate(() => window.__forms.length)) === 2 && errors.length === 0, errors.join('|'));
+    check('deployed task pane: individual drafts', (await page.evaluate(() => window.__forms.length)) === 2 && errors.length === 0 && composeErrors.length === 0, [...composeErrors, ...errors].join('|'));
     // read pane
     ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'read', { settings: S, body: `<html><body><img src="${reg.pixelUrl}"></body></html>` }));
     await page.getByText('Smoke Deal').first().waitFor({ timeout: 20000 });

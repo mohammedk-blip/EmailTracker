@@ -229,11 +229,11 @@ Give an email a **Deal / tag** in the compose pane (or add one later from the Em
 * **Hot** ≥ 30, **Warm** ≥ 10, **Cold** > 0. It is a heuristic for prioritising follow-ups, not a measurement.
 
 ### Send individually (per-recipient tracking)
-One email carries one pixel, so with several recipients you only learn that *someone* opened it. **Send individually** (compose pane) prepares one draft per recipient (To, Cc and Bcc; max 50), each with its own pixel and its own tracked links. You open each draft with a click (or **Open all**), send it, and discard the original. Opens, clicks and deal scores are then exact per person.
+One email carries one pixel, so with several recipients you only learn that *someone* opened it. **Send individually** (compose pane) prepares one copy per recipient (To, Cc and Bcc; max 50), each with its own pixel and its own tracked links. Outlook only lets an add-in open a new pre-filled draft while you are *reading* an email, not while writing one, so there are two steps: **Prepare** in the compose pane, then click any email in your mail list and open the pane there: an **Individual copies** card has an **Open draft** button per recipient (and **Open all**). Send each draft and discard the original. The prepared copies wait in that browser only (not on the tracker) for up to a week. Opens, clicks and deal scores are then exact per person.
 
 * Attachments are not copied to the new drafts; add them to each, or share files as links.
 * By default your signature is left out of the copies, because Outlook normally adds the default signature to new drafts itself. Untick that option if your new drafts come up without a signature.
-* If **Open all** only opens one window, the browser's pop-up blocker stopped the rest: use the per-recipient **Open draft** buttons.
+* Outlook on the web opens each draft as a pop-up window. If nothing opens, or **Open all** only opens one, allow pop-ups for Outlook in your browser, or use the per-recipient **Open draft** buttons.
 * Bodies over about 30,000 characters can't be copied.
 * Copies are hidden from lists until they are actually sent (their own on-send step, or the first open from outside your devices, confirms them).
 * This uses Outlook's "open a new pre-filled message" function. It has been tested with a simulated Outlook only; check the first drafts carefully before relying on it.

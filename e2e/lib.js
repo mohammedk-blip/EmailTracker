@@ -54,9 +54,12 @@ const officeStub = (mode, opts = {}) => `
       mailbox: {
         userProfile: { emailAddress: O.mailbox || 'mo@example.com' },
         addHandlerAsync(t, h) { window.__itemChanged = h; }, removeHandlerAsync() {},
-        // Real Outlook only offers displayNewMessageForm* while READING an email (Microsoft: "Applicable Outlook
-        // mode: Read"). Pass realCompose: true to get a compose-mode mailbox without them, as in real Outlook.
-        ...(O.realCompose && '${mode}' === 'compose' ? {} : { displayNewMessageFormAsync(p, cb) { window.__forms.push(p); later(cb, ok()); } }),
+        // As in real Outlook, displayNewMessageForm* only exist while READING an email (Microsoft: "Applicable
+        // Outlook mode: Read"); a compose-mode mailbox has neither. failNewMessageForm makes Outlook refuse.
+        ...('${mode}' !== 'read' ? {} : { displayNewMessageFormAsync(p, cb) {
+          if (O.failNewMessageForm) return later(cb, { status: 'failed', error: { message: O.failNewMessageForm } });
+          window.__forms.push(p); later(cb, ok());
+        } }),
         item: '${mode}' === 'read' ? read : compose,
       },
     },
@@ -68,8 +71,11 @@ async function open(browser, url, mode, opts = {}, ctxOpts = {}) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|Email Tracker:/.test(m.text())) errors.push('console: ' + m.text().slice(0, 200)); });
-  await page.route('https://appsforoffice.microsoft.com/**', (r) => r.fulfill({ contentType: 'text/javascript', body: officeStub(mode, opts) }));
+  // opts.storage: extra localStorage entries for the add-in (e.g. prepared copies carried over from another pane).
+  const { storage, ...stubOpts } = opts;
+  await page.route('https://appsforoffice.microsoft.com/**', (r) => r.fulfill({ contentType: 'text/javascript', body: officeStub(mode, stubOpts) }));
   if (opts.localStorage) await page.addInitScript((v) => localStorage.setItem('trackerSettings', v), JSON.stringify(opts.localStorage));
+  if (storage) await page.addInitScript((kv) => { for (const k of Object.keys(kv)) if (kv[k] != null && localStorage.getItem(k) === null) localStorage.setItem(k, kv[k]); }, storage);
   await page.goto(url);
   return { page, ctx, errors };
 }

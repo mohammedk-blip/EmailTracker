@@ -6,6 +6,7 @@ import { hasItem, isComposeMode } from "../../shared/mailbox";
 import ComposePanel from "./ComposePanel";
 import DealsPanel from "./DealsPanel";
 import DigestPanel from "./DigestPanel";
+import PendingCopies from "./PendingCopies";
 import ReadPanel from "./ReadPanel";
 import SettingsPanel from "./SettingsPanel";
 import TrackedList from "./TrackedList";
@@ -47,6 +48,8 @@ const App: React.FC = () => {
   const [item, setItem] = React.useState<boolean>(() => outlook && hasItem());
   // Bumped whenever the selected email changes, so per-email panels reload.
   const [itemKey, setItemKey] = React.useState(0);
+  // Bumped when "Send individually" copies are prepared, so the waiting list is re-read.
+  const [pendingKey, setPendingKey] = React.useState(0);
   const [focusIds, setFocusIds] = React.useState<string[] | undefined>(initial.ids);
   const [tab, setTab] = React.useState<TabId>(
     !settings.apiKey ? "settings" : initial.tab ?? (outlook && hasItem() ? "email" : "list"),
@@ -125,8 +128,11 @@ const App: React.FC = () => {
           <Tab value="settings">Settings</Tab>
         </TabList>
       </div>
+      {outlook && <PendingCopies settings={settings} version={itemKey + pendingKey} />}
       <div className={styles.body}>
-        {tab === "email" && outlook && item && compose && <ComposePanel key={itemKey} settings={settings} />}
+        {tab === "email" && outlook && item && compose && (
+          <ComposePanel key={itemKey} settings={settings} onPrepared={() => setPendingKey((k) => k + 1)} />
+        )}
         {tab === "email" && outlook && item && !compose && <ReadPanel key={itemKey} settings={settings} />}
         {tab === "list" && <TrackedList settings={settings} focusIds={focusIds} onClearFocus={() => setFocusIds(undefined)} />}
         {tab === "deals" && <DealsPanel settings={settings} />}

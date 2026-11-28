@@ -2,7 +2,7 @@ import * as React from "react";
 import { Button, Checkbox, Combobox, Field, MessageBar, MessageBarBody, Option, Switch, Text } from "@fluentui/react-components";
 import { listDeals } from "../../shared/api";
 import type { TrackerSettings } from "../../shared/config";
-import { MAX_INDIVIDUAL, openDraft, prepareIndividualCopies, previewIndividual, type IndividualDraft } from "../../shared/individual";
+import { MAX_INDIVIDUAL, prepareIndividualCopies, previewIndividual } from "../../shared/individual";
 import { composeItem, getSession, setSession, SESSION_ID, SESSION_LINKS, SESSION_TAG, SESSION_TRACK } from "../../shared/mailbox";
 import { reportPaneError } from "../../shared/report";
 import { applyTracking } from "../../shared/trackFlow";
@@ -12,7 +12,7 @@ import { useCommonStyles } from "./common";
 
 type Msg = { intent: "success" | "error" | "info" | "warning"; text: string } | null;
 
-const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => {
+const ComposePanel: React.FC<{ settings: TrackerSettings; onPrepared?: () => void }> = ({ settings, onPrepared }) => {
   const styles = useCommonStyles();
   const [track, setTrack] = React.useState<boolean>(settings.trackByDefault);
   const [links, setLinks] = React.useState<boolean>(settings.trackLinks);
@@ -23,8 +23,11 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
   const [busy, setBusy] = React.useState(false);
   const [individual, setIndividual] = React.useState<{ recipients: string[]; subject: string } | null>(null);
   const [dropSignature, setDropSignature] = React.useState(true);
-  const [drafts, setDrafts] = React.useState<(IndividualDraft & { opened?: boolean; error?: string })[] | null>(null);
-  const [skipped, setSkipped] = React.useState<string[]>([]);
+  // The message sits below the "Send individually" card: bring it into view, or a short pane hides it.
+  const msgRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (msg) msgRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [msg]);
   const onSendSupported = Office.context.requirements.isSetSupported("Mailbox", "1.12");
   const sessionSupported = Office.context.requirements.isSetSupported("Mailbox", "1.11");
   const fail = (e: unknown, where: string) => {
@@ -85,39 +88,18 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
     setBusy(true);
     try {
       const r = await prepareIndividualCopies(settings, dropSignature);
-      setDrafts(r.drafts);
-      setSkipped(r.skipped);
       setIndividual(null);
-      setMsg(null);
+      onPrepared?.();
+      setMsg(
+        r.items.length
+          ? { intent: "success", text: `${r.items.length} copies prepared. See “Individual copies” at the top of this pane for the next step.` }
+          : { intent: "warning", text: `Nothing prepared: every recipient is on the never-track list (${r.skipped.join(", ")}).` },
+      );
     } catch (e) {
       fail(e, "individual.prepare");
     } finally {
       setBusy(false);
     }
-  };
-
-  /** Each window is opened from its own click, so the browser's pop-up blocker allows it. */
-  const openOne = async (i: number) => {
-    if (!drafts) return;
-    const mark = (patch: { opened?: boolean; error?: string }) =>
-      setDrafts((list) => (list ? list.map((d, k) => (k === i ? { ...d, ...patch } : d)) : list));
-    try {
-      await openDraft(drafts[i]);
-      mark({ opened: true, error: undefined });
-    } catch (e) {
-      reportPaneError("compose.individual.openDraft", e, { index: i, of: drafts.length }, settings);
-      mark({ error: e instanceof Error ? e.message : String(e) });
-    }
-  };
-
-  const openAll = async () => {
-    if (!drafts) return;
-    setBusy(true);
-    for (let i = 0; i < drafts.length; i++) {
-      if (!drafts[i].opened) await openOne(i);
-      await new Promise((r) => setTimeout(r, 400)); // give Outlook time to open each window
-    }
-    setBusy(false);
   };
 
   return (
@@ -183,37 +165,7 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
           One email can only tell you that someone opened it. This makes a separate copy for each recipient, each tracked on its own, so
           you see exactly who opened and clicked.
         </Text>
-        {drafts ? (
-          <div className={styles.col} style={{ marginTop: 6 }}>
-            <Text size={200}>
-              {drafts.length} tracked copies are ready. Open each draft, check it, and send it. When you're done, discard this original.
-            </Text>
-            {skipped.length > 0 && <Text size={200}>Skipped (never-track list): {skipped.join(", ")}.</Text>}
-            {drafts.map((d, i) => (
-              <div key={d.recipient} className={styles.spread}>
-                <Text size={200} style={{ wordBreak: "break-all" }}>
-                  {d.opened ? "✓ " : ""}
-                  {d.recipient}
-                  {d.error ? ` · ${d.error}` : ""}
-                </Text>
-                <Button size="small" appearance={d.opened ? "subtle" : "secondary"} disabled={busy} onClick={() => openOne(i)}>
-                  {d.opened ? "Open again" : "Open draft"}
-                </Button>
-              </div>
-            ))}
-            <div className={styles.row}>
-              <Button size="small" appearance="primary" disabled={busy || drafts.every((d) => d.opened)} onClick={openAll}>
-                Open all
-              </Button>
-              <Button size="small" disabled={busy} onClick={() => setDrafts(null)}>
-                Done
-              </Button>
-            </div>
-            <Text size={200} className={styles.meta}>
-              If “Open all” only opens one window, your browser blocked the rest: use the “Open draft” buttons one at a time.
-            </Text>
-          </div>
-        ) : !individual ? (
+        {!individual ? (
           <Button size="small" style={{ marginTop: 6 }} disabled={busy || !settings.apiKey} onClick={startIndividual}>
             Create individual drafts…
           </Button>
@@ -242,11 +194,13 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
       </div>
 
       {trackingId && <Text size={200}>Tracking id: {trackingId}</Text>}
-      {msg && (
-        <MessageBar intent={msg.intent}>
-          <MessageBarBody>{msg.text}</MessageBarBody>
-        </MessageBar>
-      )}
+      <div ref={msgRef}>
+        {msg && (
+          <MessageBar intent={msg.intent}>
+            <MessageBarBody>{msg.text}</MessageBarBody>
+          </MessageBar>
+        )}
+      </div>
     </div>
   );
 };
