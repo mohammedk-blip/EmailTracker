@@ -7,6 +7,7 @@ import { composeItem, getSession, setSession, SESSION_ID, SESSION_LINKS, SESSION
 import { reportPaneError } from "../../shared/report";
 import { applyTracking } from "../../shared/trackFlow";
 import { useCommonStyles } from "./common";
+import { Info } from "./ui";
 
 /* global Office */
 
@@ -116,7 +117,12 @@ const ComposePanel: React.FC<{ settings: TrackerSettings; onPrepared?: () => voi
           setTrack(d.checked);
           save(SESSION_TRACK, d.checked ? "1" : "0");
         }}
-        label={track ? "Track this email when sent" : "Don't track this email"}
+        label={
+          <>
+            {track ? "Track this email when sent" : "Don't track this email"}
+            <Info tip="Adds an invisible image when you click Send. When the recipient's mail app loads it, the email shows as opened. Turn it off for anything you would rather not track." />
+          </>
+        }
       />
       <Switch
         checked={links}
@@ -125,7 +131,12 @@ const ComposePanel: React.FC<{ settings: TrackerSettings; onPrepared?: () => voi
           setLinks(d.checked);
           save(SESSION_LINKS, d.checked ? "1" : "0");
         }}
-        label="Track link clicks in this email"
+        label={
+          <>
+            Track link clicks in this email
+            <Info tip="Links pass through the tracker before reaching their real page, so you can see who clicked. The recipient lands on the same page; the link address they see is longer." />
+          </>
+        }
       />
       <Field label="Deal / tag" hint="Groups this email with others for the same deal (Deals tab).">
         <Combobox
@@ -156,10 +167,14 @@ const ComposePanel: React.FC<{ settings: TrackerSettings; onPrepared?: () => voi
       <Button appearance={onSendSupported ? "secondary" : "primary"} disabled={busy || !settings.apiKey} onClick={trackNow}>
         {trackingId ? "Re-apply tracking now" : "Add tracking now"}
       </Button>
+      <Text size={200} className={styles.meta}>
+        You rarely need this button: use it only if automatic tracking on Send is not available.
+      </Text>
 
       <div className={styles.card}>
         <Text weight="semibold" block>
           Send individually
+          <Info tip="Step 1: prepare the copies here. Step 2: click any email in your mail list and open this pane there to open each copy as its own draft. Outlook only allows new drafts to be opened while you are reading an email." />
         </Text>
         <Text size={200} block className={styles.meta}>
           One email can only tell you that someone opened it. This makes a separate copy for each recipient, each tracked on its own, so

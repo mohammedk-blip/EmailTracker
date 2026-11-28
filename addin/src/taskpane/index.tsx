@@ -1,7 +1,8 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { FluentProvider, webDarkTheme, webLightTheme } from "@fluentui/react-components";
+import { FluentProvider } from "@fluentui/react-components";
 import App from "./components/App";
+import { darkTheme, lightTheme } from "./theme";
 import { installGlobalErrorReporting } from "../shared/report";
 
 /* global document, Office, HTMLElement */
@@ -24,7 +25,7 @@ function isDark(): boolean {
 Office.onReady(() => {
   installGlobalErrorReporting();
   root?.render(
-    <FluentProvider theme={isDark() ? webDarkTheme : webLightTheme} style={{ minHeight: "100vh" }}>
+    <FluentProvider theme={isDark() ? darkTheme : lightTheme} style={{ minHeight: "100vh" }}>
       <App />
     </FluentProvider>,
   );

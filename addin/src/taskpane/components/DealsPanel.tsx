@@ -1,8 +1,9 @@
 import * as React from "react";
-import { Badge, Button, MessageBar, MessageBarBody, Spinner, Text, makeStyles, tokens } from "@fluentui/react-components";
+import { Button, MessageBar, MessageBarBody, Spinner, Text, makeStyles, tokens } from "@fluentui/react-components";
 import { getDeal, listDeals, type RecipientEngagement } from "../../shared/api";
 import type { TrackerSettings } from "../../shared/config";
 import { fmt, MessageList, relTime, TierBadge, useCommonStyles, useLoad } from "./common";
+import { Pill, SectionHeading } from "./ui";
 
 const useStyles = makeStyles({
   deal: {
@@ -22,7 +23,7 @@ const useStyles = makeStyles({
     ":hover": { backgroundColor: tokens.colorNeutralBackground1Hover },
   },
   recipient: { borderTop: `1px solid ${tokens.colorNeutralStroke2}`, padding: "6px 0" },
-  email: { fontWeight: tokens.fontWeightSemibold, wordBreak: "break-all" },
+  email: { fontWeight: tokens.fontWeightSemibold, overflowWrap: "anywhere" },
 });
 
 function Recipient({ r }: { r: RecipientEngagement }) {
@@ -37,9 +38,12 @@ function Recipient({ r }: { r: RecipientEngagement }) {
         <span className={styles.email}>{r.email}</span>
         <span className={common.row}>
           <TierBadge tier={r.tier} />
-          <Badge size="small" appearance="outline">
+          <Pill
+            tone="outline"
+            tip="Per email: first open 10, further opens 3 each (up to 3), first click 25, further clicks 5 each (up to 2). Recent activity counts more: full value in the last 2 days, less after a week or a month."
+          >
             Score {r.score}
-          </Badge>
+          </Pill>
         </span>
       </div>
       <div className={common.meta}>
@@ -80,7 +84,7 @@ function DealView({ settings, tag, onBack }: { settings: TrackerSettings; tag: s
             {data.totals.messages} emails · {data.totals.opened} opened · {data.totals.clicked} clicked
           </Text>
           <div>
-            <div className={common.section}>Recipients by engagement</div>
+            <SectionHeading tip="Who to follow up with first. It is a guide for prioritising, not a measurement.">Recipients by engagement</SectionHeading>
             <Text size={200} className={common.meta} block>
               Score combines opens, repeat opens, clicks and how recent they are. Hot ≥ 30, warm ≥ 10.
             </Text>
@@ -89,7 +93,7 @@ function DealView({ settings, tag, onBack }: { settings: TrackerSettings; tag: s
             ))}
           </div>
           <div>
-            <div className={common.section}>Emails</div>
+            <SectionHeading>Emails</SectionHeading>
             <MessageList messages={data.messages} settings={settings} onChanged={reload} />
           </div>
         </>

@@ -4,6 +4,7 @@ import { listDeals, listMessages } from "../../shared/api";
 import type { TrackerSettings } from "../../shared/config";
 import { senderEmail } from "../../shared/mailbox";
 import { MessageList, useCommonStyles, useLoad } from "./common";
+import { Figures, Tip } from "./ui";
 
 const ALL = "__all__";
 
@@ -54,7 +55,11 @@ const TrackedList: React.FC<{ settings: TrackerSettings; focusIds?: string[]; on
                 ))}
               </Dropdown>
             )}
-            {me && <Checkbox label="This mailbox only" checked={onlyMine} onChange={(_, d) => setOnlyMine(!!d.checked)} />}
+            {me && (
+              <Tip tip="Show only emails sent from the mailbox that is open now. Untick to see every mailbox on your account.">
+                <Checkbox label="This mailbox only" checked={onlyMine} onChange={(_, d) => setOnlyMine(!!d.checked)} />
+              </Tip>
+            )}
           </div>
         )}
         <Button size="small" onClick={list.reload} disabled={list.loading}>
@@ -67,6 +72,23 @@ const TrackedList: React.FC<{ settings: TrackerSettings; focusIds?: string[]; on
         </MessageBar>
       )}
       {list.data && list.data.messages.length === 0 && <Text>No tracked emails{tag !== ALL ? " for this deal" : " yet"}.</Text>}
+      {list.data && list.data.messages.length > 0 && !focusIds?.length && (
+        <Figures
+          items={[
+            { label: "Sent", value: list.data.messages.length, tip: "Tracked emails in this list (the most recent 100 at most)." },
+            {
+              label: "Read",
+              value: list.data.messages.filter((m) => m.status === "opened" || m.status === "clicked").length,
+              tip: "Emails that a person opened or clicked. Scanners, mail servers and your own devices are not counted.",
+            },
+            {
+              label: "Clicked",
+              value: list.data.messages.filter((m) => m.status === "clicked").length,
+              tip: "Emails where a person clicked a tracked link: the strongest sign of interest.",
+            },
+          ]}
+        />
+      )}
       {list.data && (
         <MessageList
           messages={list.data.messages}

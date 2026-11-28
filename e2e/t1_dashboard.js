@@ -15,6 +15,13 @@ const fs = require('fs');
   await page.getByText('Opened in Gmail').first().waitFor({ timeout: 5000 });
   t = await text();
   check('event shows confidence label and reason', t.includes('Human · medium confidence') && t.includes('Opened in Gmail (Google hides'), '');
+  // Every label explains itself on hover or keyboard focus
+  await page.getByText('Not opened', { exact: true }).first().hover();
+  await page.getByText(/does not prove it is unread/).waitFor({ timeout: 5000 });
+  await page.getByText('Automated only', { exact: true }).first().focus();
+  await page.getByText(/Only scanners or mail servers have loaded this email/).waitFor({ timeout: 5000 });
+  check('labels explain themselves in a tooltip (hover and keyboard focus)', true);
+  await page.mouse.move(0, 0); await page.keyboard.press('Escape');
   await page.screenshot({ path: 'dash-emails.png', fullPage: true });
 
   // filter by deal
@@ -40,7 +47,7 @@ const fs = require('fs');
   await page.getByRole('tab', { name: 'Digest' }).click();
   await page.getByText('Needs follow-up').waitFor({ timeout: 8000 });
   t = await text();
-  check('digest (24h) counts', /5 sent · 3 opened · 1 clicked · 1 need follow-up/.test(t), t.slice(0, 300));
+  check('digest (24h) counts', /5\s*sent\s*3\s*read\s*1\s*follow up/i.test(t) && /Clicked a link \(1\)/.test(t), t.slice(0, 300));
   check('digest lists stale email under follow-up', t.indexOf('Old email nobody opened') > t.indexOf('Needs follow-up'));
   await page.screenshot({ path: 'dash-digest.png', fullPage: true });
 

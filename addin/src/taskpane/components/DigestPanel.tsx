@@ -3,14 +3,15 @@ import { Button, MessageBar, MessageBarBody, Spinner, Text, ToggleButton } from 
 import { getDigest, type TrackedMessage } from "../../shared/api";
 import type { TrackerSettings } from "../../shared/config";
 import { MessageList, useCommonStyles, useLoad } from "./common";
+import { Figures, SectionHeading } from "./ui";
 
 function Section({ title, hint, messages, settings, onChanged }: { title: string; hint?: string; messages: TrackedMessage[]; settings: TrackerSettings; onChanged: () => void }) {
   const common = useCommonStyles();
   return (
     <div>
-      <div className={common.section}>
+      <SectionHeading>
         {title} ({messages.length})
-      </div>
+      </SectionHeading>
       {hint && (
         <Text size={200} className={common.meta} block>
           {hint}
@@ -48,10 +49,13 @@ const DigestPanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => {
       )}
       {data && (
         <>
-          <Text>
-            {data.sent} sent · {data.counts?.opened ?? data.opened.length} opened · {data.counts?.clicked ?? data.clicked.length} clicked ·{" "}
-            {data.counts?.needsFollowUp ?? data.needsFollowUp.length} need follow-up
-          </Text>
+          <Figures
+            items={[
+              { label: "Sent", value: data.sent, tip: "Tracked emails sent in this period." },
+              { label: "Read", value: data.counts?.opened ?? data.opened.length, tip: "Emails a person opened in this period. Scanners and your own devices are not counted." },
+              { label: "Follow up", value: data.counts?.needsFollowUp ?? data.needsFollowUp.length, tip: "Emails sent 3 to 14 days ago that nobody has opened or clicked." },
+            ]}
+          />
           <Section title="Clicked a link" messages={data.clicked} settings={settings} onChanged={reload} />
           <Section title="Opened" messages={data.opened} settings={settings} onChanged={reload} />
           <Section

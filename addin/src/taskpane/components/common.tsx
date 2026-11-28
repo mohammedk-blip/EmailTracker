@@ -4,7 +4,6 @@ import {
   AccordionHeader,
   AccordionItem,
   AccordionPanel,
-  Badge,
   Button,
   Input,
   Text,
@@ -14,6 +13,7 @@ import {
 import { deleteMessage, updateMessage, type Confidence, type Tier, type TrackedEvent, type TrackedMessage } from "../../shared/api";
 import type { TrackerSettings } from "../../shared/config";
 import { reportPaneError } from "../../shared/report";
+import { Info, Pill, type PillTone } from "./ui";
 
 export const useCommonStyles = makeStyles({
   col: { display: "flex", flexDirection: "column", gap: "12px" },
@@ -24,13 +24,22 @@ export const useCommonStyles = makeStyles({
   meta: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   badges: { display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "2px" },
   event: { borderTop: `1px solid ${tokens.colorNeutralStroke2}`, padding: "6px 0", fontSize: tokens.fontSizeBase200 },
-  muted: { color: tokens.colorNeutralForeground3, wordBreak: "break-all" },
+  muted: { color: tokens.colorNeutralForeground3, overflowWrap: "anywhere" },
   section: { fontWeight: tokens.fontWeightSemibold, fontSize: tokens.fontSizeBase300, margin: "8px 0 0" },
   card: {
     border: `1px solid ${tokens.colorNeutralStroke2}`,
-    borderRadius: tokens.borderRadiusMedium,
-    padding: "8px 10px",
+    borderRadius: tokens.borderRadiusLarge,
+    padding: "10px 12px",
     backgroundColor: tokens.colorNeutralBackground1,
+    boxShadow: tokens.shadow2,
+  },
+  /** One email in a list: a card of its own, so the list reads as separate items. */
+  item: {
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    borderRadius: tokens.borderRadiusLarge,
+    backgroundColor: tokens.colorNeutralBackground1,
+    marginBottom: "8px",
+    overflow: "hidden",
   },
 });
 
@@ -61,49 +70,80 @@ export const reasonLabel = (r: string | null) =>
 export const confidenceOf = (e: TrackedEvent): Confidence =>
   e.confidence ?? (e.classification === "human" ? "high" : e.classification === "uncertain" ? "low" : "none");
 
-const CONF: Record<Confidence, { label: string; color: "success" | "brand" | "informative" | "warning" }> = {
-  high: { label: "Human · high confidence", color: "success" },
-  medium: { label: "Human · medium confidence", color: "brand" },
-  low: { label: "Uncertain · low confidence", color: "informative" },
-  none: { label: "Automated", color: "warning" },
+const CONF: Record<Confidence, { label: string; tone: PillTone; tip: string }> = {
+  high: {
+    label: "Human · high confidence",
+    tone: "solid",
+    tip: "A normal mail app or browser on a normal network, more than 10 seconds after sending. Very likely a real person.",
+  },
+  medium: {
+    label: "Human · medium confidence",
+    tone: "steel",
+    tip: "Opened in Gmail or Yahoo Mail. They fetch images through their own servers when the email is opened, so this is almost certainly a real open, but the reader's device and location are hidden.",
+  },
+  low: {
+    label: "Uncertain · low confidence",
+    tone: "soft",
+    tip: "Apple Mail privacy protection downloads images whether or not the email is read, so this cannot prove a read.",
+  },
+  none: {
+    label: "Automated",
+    tone: "warn",
+    tip: "A security scanner, a mail server or a bot loaded this, not a person. Most emails are scanned automatically on delivery.",
+  },
 };
 
 export function ConfidenceBadge({ confidence }: { confidence: Confidence }) {
   const c = CONF[confidence];
   return (
-    <Badge size="small" appearance="tint" color={c.color}>
+    <Pill tone={c.tone} tip={c.tip}>
       {c.label}
-    </Badge>
+    </Pill>
   );
 }
+
+const STATUS_TIPS = {
+  clicked: "The recipient clicked a link in this email. This is the strongest sign of interest.",
+  opened: "A person opened this email: their mail app loaded the invisible tracking image.",
+  openedMedium:
+    "Opened in Gmail or Yahoo Mail. Almost certainly a real open, but their servers hide the reader's device and location, so confidence is medium.",
+  possibly: "Apple Mail downloaded the images. It does that automatically, so the email may or may not have been read.",
+  automated: "Only scanners or mail servers have loaded this email so far, not a person. Nearly every email is scanned on delivery.",
+  notOpened:
+    "No image load seen yet. Either it has not been opened, or it was opened with images switched off, so this does not prove it is unread. A link click is the stronger signal.",
+};
 
 export function StatusBadge({ m }: { m: TrackedMessage }) {
   switch (m.status) {
     case "clicked":
-      return <Badge color="success">Clicked</Badge>;
+      return <Pill tone="solid" tip={STATUS_TIPS.clicked}>Clicked</Pill>;
     case "opened":
-      return <Badge color="brand">{m.confidence === "medium" ? "Opened (medium confidence)" : "Opened"}</Badge>;
+      return m.confidence === "medium" ? (
+        <Pill tone="steel" tip={STATUS_TIPS.openedMedium}>Opened (medium confidence)</Pill>
+      ) : (
+        <Pill tone="steel" tip={STATUS_TIPS.opened}>Opened</Pill>
+      );
     case "possibly_opened":
-      return <Badge color="informative" appearance="tint">Possibly opened</Badge>;
+      return <Pill tone="soft" tip={STATUS_TIPS.possibly}>Possibly opened</Pill>;
     case "automated_only":
-      return <Badge color="warning" appearance="tint">Automated only</Badge>;
+      return <Pill tone="warn" tip={STATUS_TIPS.automated}>Automated only</Pill>;
     default:
-      return <Badge color="informative" appearance="outline">Not opened</Badge>;
+      return <Pill tone="outline" tip={STATUS_TIPS.notOpened}>Not opened</Pill>;
   }
 }
 
-const TIERS: Record<Tier, { label: string; color: "danger" | "warning" | "informative" }> = {
-  hot: { label: "Hot", color: "danger" },
-  warm: { label: "Warm", color: "warning" },
-  cold: { label: "Cold", color: "informative" },
-  none: { label: "No activity", color: "informative" },
+const TIERS: Record<Tier, { label: string; tone: PillTone; tip: string }> = {
+  hot: { label: "Hot", tone: "solid", tip: "Score of 30 or more: opened several times or clicked, and recently. Follow up with this person first." },
+  warm: { label: "Warm", tone: "steel", tip: "Score of 10 to 29: some real engagement, such as an open or two." },
+  cold: { label: "Cold", tone: "soft", tip: "Score above 0 but under 10: a little activity, or activity that was a while ago." },
+  none: { label: "No activity", tone: "outline", tip: "Nothing from a person yet: no opens and no clicks." },
 };
 export function TierBadge({ tier }: { tier: Tier }) {
   const t = TIERS[tier];
   return (
-    <Badge size="small" appearance={tier === "none" ? "outline" : "filled"} color={t.color}>
+    <Pill tone={t.tone} tip={t.tip}>
       {t.label}
-    </Badge>
+    </Pill>
   );
 }
 
@@ -131,34 +171,34 @@ export function MessageBadges({ m }: { m: TrackedMessage }) {
     <div className={styles.badges}>
       <StatusBadge m={m} />
       {m.tag && (
-        <Badge appearance="outline" size="small" color="brand">
+        <Pill tone="outline" tip="The deal this email belongs to. The Deals tab groups emails by deal and ranks the recipients.">
           {m.tag}
-        </Badge>
+        </Pill>
       )}
       {m.source === "individual" && (
-        <Badge appearance="outline" size="small">
+        <Pill tone="outline" tip="Sent with “Send individually”: this copy went to one person only, so its opens and clicks are known to be theirs.">
           Individual
-        </Badge>
+        </Pill>
       )}
       {m.summary.humanOpens > 0 && (
-        <Badge appearance="outline" size="small">
+        <Pill tone="outline" tip="How many times a person opened it. Your own opens are not counted.">
           {m.summary.humanOpens} open{m.summary.humanOpens > 1 ? "s" : ""}
-        </Badge>
+        </Pill>
       )}
       {uncertain > 0 && (
-        <Badge appearance="outline" size="small" color="informative">
+        <Pill tone="outline" tip="Image loads by Apple Mail privacy protection, which happen whether or not the email is read.">
           {uncertain} uncertain
-        </Badge>
+        </Pill>
       )}
       {m.summary.automatedOpens > 0 && (
-        <Badge appearance="outline" size="small" color="warning">
+        <Pill tone="outline" tip="Image loads by scanners or mail servers, not by a person. These never count as opens.">
           {m.summary.automatedOpens} automated
-        </Badge>
+        </Pill>
       )}
       {m.summary.humanClicks > 0 && (
-        <Badge appearance="outline" size="small" color="success">
+        <Pill tone="outline" tip="How many times a person clicked a tracked link in this email.">
           {m.summary.humanClicks} click{m.summary.humanClicks > 1 ? "s" : ""}
-        </Badge>
+        </Pill>
       )}
     </div>
   );
@@ -209,11 +249,13 @@ export function MessageDetails({
       {m.source === "mobile-compose" && (
         <Text size={200} block className={styles.muted}>
           Sent from Outlook mobile: send time is estimated.
+          <Info tip="Outlook on a phone does not tell the add-in when you press Send, so the time shown is when you last changed the recipients. The subject may be missing for the same reason." />
         </Text>
       )}
       {m.summary.ignoredSenderOpens > 0 && (
         <Text size={200} block className={styles.muted}>
           {m.summary.ignoredSenderOpens} open(s) from your own devices ignored.
+          <Info tip="When you look at your own sent email, it loads the tracking image too. Anything from your own network or devices is left out, so it does not look like the recipient opened it." />
         </Text>
       )}
       {m.opens.map((e, i) => (
@@ -260,7 +302,7 @@ export function MessageList({
   return (
     <Accordion collapsible multiple defaultOpenItems={defaultOpen}>
       {messages.map((m) => (
-        <AccordionItem key={m.id} value={m.id}>
+        <AccordionItem key={m.id} value={m.id} className={styles.item}>
           <AccordionHeader>
             <div className={styles.header}>
               <span className={styles.subject}>{m.subject || "(no subject)"}</span>

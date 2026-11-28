@@ -52,8 +52,8 @@ The add-in is already installed in the owner's mailboxes (`mohammed@elgwailykama
 | Step | Command |
 |---|---|
 | Backend unit tests (48, run in the Workers runtime) | `cd backend && npm test && npm run typecheck` |
-| Add-in unit tests (26) | `cd addin && npm test && npm run typecheck` |
-| Browser tests with a simulated Outlook (46 checks) | `bash e2e/run-local.sh` (details in `e2e/README.md`) |
+| Add-in unit tests (32) | `cd addin && npm test && npm run typecheck` |
+| Browser tests with a simulated Outlook (51 checks) | `bash e2e/run-local.sh` (details in `e2e/README.md`) |
 | Smoke test against the live site, under a temporary account | `E2E_API=… E2E_ADDIN=… E2E_KEY=$(sed -n 's/^API_KEY=//p' secrets.local.txt) node e2e/t3_smoke.js` |
 
 ### Deploying

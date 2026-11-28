@@ -10,14 +10,17 @@ import PendingCopies from "./PendingCopies";
 import ReadPanel from "./ReadPanel";
 import SettingsPanel from "./SettingsPanel";
 import TrackedList from "./TrackedList";
+import { Tip } from "./ui";
+import { HEADING_FONT } from "../theme";
 
 /* global Office, window */
 
 const useStyles = makeStyles({
-  root: { minHeight: "100vh", padding: "12px", boxSizing: "border-box", fontFamily: tokens.fontFamilyBase },
+  root: { minHeight: "100vh", padding: "12px 12px 24px", boxSizing: "border-box", fontFamily: tokens.fontFamilyBase, lineHeight: "1.5" },
   dashboard: { maxWidth: "760px", margin: "0 auto" },
-  title: { fontSize: tokens.fontSizeBase500, fontWeight: tokens.fontWeightSemibold, margin: "0 0 4px" },
-  sub: { color: tokens.colorNeutralForeground3, display: "block", marginBottom: "8px" },
+  title: { fontFamily: HEADING_FONT, fontSize: "26px", lineHeight: "30px", fontWeight: 600, margin: "0 0 2px", color: tokens.colorNeutralForeground1 },
+  rule: { height: "2px", width: "36px", backgroundColor: tokens.colorBrandBackground, margin: "6px 0 8px", border: "none" },
+  sub: { color: tokens.colorNeutralForeground3, display: "block" },
   tabs: { overflowX: "auto" },
   body: { marginTop: "12px" },
 });
@@ -114,18 +117,31 @@ const App: React.FC = () => {
   return (
     <div className={`${styles.root} ${outlook ? "" : styles.dashboard}`}>
       <h1 className={styles.title}>Email Tracker</h1>
-      {!outlook && (
-        <Text size={200} className={styles.sub}>
-          Dashboard: bookmark this page or add it to your phone's home screen.
-        </Text>
-      )}
+      <Text size={200} className={styles.sub}>
+        {outlook
+          ? "See who opened and clicked the emails you send."
+          : "See who opened and clicked the emails you send. Bookmark this page or add it to your phone's home screen."}
+      </Text>
+      <hr className={styles.rule} />
       <div className={styles.tabs}>
         <TabList selectedValue={tab} onTabSelect={(_, d) => setTab(d.value as TabId)} size="small">
-          {outlook && item && <Tab value="email">This email</Tab>}
-          <Tab value="list">Emails</Tab>
-          <Tab value="deals">Deals</Tab>
-          <Tab value="digest">Digest</Tab>
-          <Tab value="settings">Settings</Tab>
+          {outlook && item && (
+            <Tip tip={compose ? "Tracking choices for the email you are writing." : "Tracking status of the email you have open."}>
+              <Tab value="email">This email</Tab>
+            </Tip>
+          )}
+          <Tip tip="Every tracked email you have sent, newest first, with who opened and clicked.">
+            <Tab value="list">Emails</Tab>
+          </Tip>
+          <Tip tip="Emails grouped by deal, with recipients ranked by how engaged they are.">
+            <Tab value="deals">Deals</Tab>
+          </Tip>
+          <Tip tip="What happened recently, and which emails need a follow-up.">
+            <Tab value="digest">Digest</Tab>
+          </Tip>
+          <Tip tip="Connection, never-track list, alerts, notifications and team.">
+            <Tab value="settings">Settings</Tab>
+          </Tip>
         </TabList>
       </div>
       {outlook && <PendingCopies settings={settings} version={itemKey + pendingKey} />}
