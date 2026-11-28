@@ -24,8 +24,8 @@
     "ALLOWED_ORIGINS": "https://outlook-tracker-addin.mohammedk.workers.dev,https://localhost:3000",
     "RETENTION_DAYS": "90",
     "AUTOMATED_WINDOW_SECONDS": "10",
-    // "ip_or_ua" | "ip" | "off"
-    "SENDER_MATCH": "ip_or_ua",
+    // "ip_or_ua_network" (same IP, or same user agent on the same network) | "ip_or_ua" | "ip" | "off"
+    "SENDER_MATCH": "ip_or_ua_network",
     "SENDER_FINGERPRINT_DAYS": "30"
     // Optional custom tracking domain(s) for the URLs inside emails: a JSON map from the
     // sender's email domain to an origin, "*" = default. Each origin must be a custom domain

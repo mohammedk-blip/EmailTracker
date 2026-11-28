@@ -138,6 +138,8 @@ export interface Digest {
   since: number;
   until: number;
   sent: number;
+  /** Exact totals; the lists are capped. */
+  counts?: { opened: number; clicked: number; needsFollowUp: number };
   opened: TrackedMessage[];
   clicked: TrackedMessage[];
   needsFollowUp: TrackedMessage[];

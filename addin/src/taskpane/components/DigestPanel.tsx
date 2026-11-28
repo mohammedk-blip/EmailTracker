@@ -49,7 +49,8 @@ const DigestPanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => {
       {data && (
         <>
           <Text>
-            {data.sent} sent · {data.opened.length} opened · {data.clicked.length} clicked · {data.needsFollowUp.length} need follow-up
+            {data.sent} sent · {data.counts?.opened ?? data.opened.length} opened · {data.counts?.clicked ?? data.clicked.length} clicked ·{" "}
+            {data.counts?.needsFollowUp ?? data.needsFollowUp.length} need follow-up
           </Text>
           <Section title="Clicked a link" messages={data.clicked} settings={settings} onChanged={reload} />
           <Section title="Opened" messages={data.opened} settings={settings} onChanged={reload} />

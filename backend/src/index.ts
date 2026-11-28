@@ -41,33 +41,46 @@ const NO_CACHE = {
 
 // ---------------------------------------------------------------- sender detection
 
-/** Remember the IP/UA of an authenticated caller: these are that user's own devices. */
+/** Remember the IP, user agent and network of an authenticated caller: that user's own devices. */
 async function recordSenderFingerprint(env: Env, req: Request, userId: string, now: number): Promise<void> {
   const fp = fingerprint(req);
   if (!fp.ip) return;
   await env.DB.prepare(
-    `INSERT INTO sender_fingerprints (user_id, ip, user_agent, last_seen) VALUES (?1, ?2, ?3, ?4)
-     ON CONFLICT (user_id, ip, user_agent) DO UPDATE SET last_seen = excluded.last_seen`,
+    `INSERT INTO sender_fingerprints (user_id, ip, user_agent, last_seen, asn) VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT (user_id, ip, user_agent) DO UPDATE SET last_seen = excluded.last_seen, asn = COALESCE(excluded.asn, sender_fingerprints.asn)`,
   )
-    .bind(userId, fp.ip, fp.userAgent, now)
+    .bind(userId, fp.ip, fp.userAgent, now, fp.asn)
     .run();
 }
 
+/** "2600:4040:b64d:8900:6074:..." -> "2600:4040:b64d:8900:" (devices on one home/office network share a /64). */
+export function ipv6Prefix64(ip: string | null): string | null {
+  if (!ip || !ip.includes(":")) return null;
+  const parts = ip.split(":");
+  if (parts.length < 5 || parts.slice(0, 4).some((x) => x === "")) return null;
+  return parts.slice(0, 4).join(":").toLowerCase() + ":";
+}
+
+/**
+ * Is this request from one of the account's own devices? SENDER_MATCH modes:
+ *   ip_or_ua_network (default): same IP (or same IPv6 /64), or same user agent on the same
+ *       network (ASN) as a known device. A user agent alone is not enough: everyone on the
+ *       same Outlook or browser version has an identical one.
+ *   ip_or_ua: same IP, or same user agent anywhere (also hides recipients on the same app version)
+ *   ip: same IP (or IPv6 /64) only        off: never
+ */
 async function isFromSender(env: Env, fp: RequestFingerprint, userId: string, now: number): Promise<boolean> {
-  const mode = (env.SENDER_MATCH ?? "ip_or_ua").toLowerCase();
+  const mode = (env.SENDER_MATCH ?? "ip_or_ua_network").toLowerCase();
   if (mode === "off") return false;
   const since = now - num(env.SENDER_FINGERPRINT_DAYS, 30) * DAY_MS;
-  if (mode === "ip") {
-    if (!fp.ip) return false;
-    return !!(await env.DB.prepare("SELECT 1 FROM sender_fingerprints WHERE user_id = ?1 AND ip = ?2 AND last_seen >= ?3 LIMIT 1")
-      .bind(userId, fp.ip, since)
-      .first());
-  }
+  const prefix = ipv6Prefix64(fp.ip);
+  const ipMatch = "(ip = ?2 OR (?3 <> '' AND lower(ip) LIKE ?3 || '%'))";
+  const uaMatch =
+    mode === "ip" ? "0" : mode === "ip_or_ua" ? "(?4 <> '' AND user_agent = ?4)" : "(?4 <> '' AND user_agent = ?4 AND ?5 IS NOT NULL AND asn = ?5)";
   return !!(await env.DB.prepare(
-    `SELECT 1 FROM sender_fingerprints
-     WHERE user_id = ?1 AND last_seen >= ?4 AND (ip = ?2 OR (?3 <> '' AND user_agent = ?3)) LIMIT 1`,
+    `SELECT 1 FROM sender_fingerprints WHERE user_id = ?1 AND last_seen >= ?6 AND (${ipMatch} OR ${uaMatch}) LIMIT 1`,
   )
-    .bind(userId, fp.ip ?? "", fp.userAgent, since)
+    .bind(userId, fp.ip ?? "", prefix ?? "", fp.userAgent, fp.asn, since)
     .first());
 }
 
@@ -108,6 +121,15 @@ function cleanRecipients(v: unknown): string[] | null {
   if (v === undefined) return [];
   if (!Array.isArray(v) || v.length > MAX_RECIPIENTS) return null;
   return v.filter((x): x is string => typeof x === "string").map((s) => s.trim().slice(0, 320)).filter(Boolean);
+}
+
+/** decodeURIComponent that returns null instead of throwing on malformed input. */
+function safeDecode(v: string): string | null {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return null;
+  }
 }
 
 function cleanTag(v: unknown): string | null | undefined {
@@ -161,13 +183,19 @@ async function registerMessage(req: Request, env: Env, user: User, url: URL, now
   }
 
   // An individual copy created by /messages/batch already carries its pixel: keep that id.
+  // Only for the same single recipient, and only while the copy is unconfirmed (still a draft,
+  // or flipped to sent by an outside open within a day), so that a later reply or forward that
+  // merely quotes a tracked email never takes over its record.
   const candidates = (Array.isArray(body.candidateIds) ? body.candidateIds : []).filter((c) => typeof c === "string" && ID_RE.test(c)).slice(0, 20);
-  if (candidates.length) {
-    const ph = candidates.map((_, i) => `?${i + 2}`).join(",");
+  if (candidates.length && recipients.length === 1) {
+    const ph = candidates.map((_, i) => `?${i + 4}`).join(",");
     const draft = await env.DB.prepare(
-      `SELECT id FROM messages WHERE user_id = ?1 AND state = 'draft' AND id IN (${ph}) ORDER BY created_at DESC LIMIT 1`,
+      `SELECT id FROM messages
+       WHERE user_id = ?1 AND source = 'individual' AND lower(recipients) = lower(?2)
+         AND (state = 'draft' OR (sent_at = created_at AND created_at >= ?3))
+         AND id IN (${ph}) ORDER BY created_at DESC LIMIT 1`,
     )
-      .bind(user.id, ...candidates)
+      .bind(user.id, JSON.stringify(recipients), now - DAY_MS, ...candidates)
       .first<{ id: string }>();
     if (draft) id = draft.id;
   }
@@ -279,8 +307,8 @@ async function updateMessage(req: Request, env: Env, user: User, id: string): Pr
 
 async function listMessages(env: Env, user: User, url: URL): Promise<Response> {
   const q = url.searchParams;
-  const limit = Math.min(Math.max(num(q.get("limit"), 50), 1), 200);
-  const offset = num(q.get("offset"), 0);
+  const limit = Math.min(Math.max(Math.floor(num(q.get("limit"), 50)), 1), 200);
+  const offset = Math.floor(num(q.get("offset"), 0));
   const where: string[] = ["m.user_id = ?1"];
   const binds: unknown[] = [user.id];
   const add = (sql: string, v: unknown) => {
@@ -318,24 +346,24 @@ async function listDeals(env: Env, user: User): Promise<Response> {
 }
 
 async function dealDetail(env: Env, user: User, tag: string, now: number): Promise<Response> {
+  const totals = await env.DB.prepare(
+    `SELECT COUNT(*) AS messages,
+       COALESCE(SUM(EXISTS (SELECT 1 FROM opens o WHERE o.message_id = m.id AND o.classification = 'human')), 0) AS opened,
+       COALESCE(SUM(EXISTS (SELECT 1 FROM clicks c WHERE c.message_id = m.id AND c.classification = 'human')), 0) AS clicked
+     FROM messages m WHERE m.user_id = ?1 AND m.tag = ?2 AND ${VISIBLE}`,
+  )
+    .bind(user.id, tag)
+    .first<{ messages: number; opened: number; clicked: number }>();
+  if (!totals?.messages) return json({ error: "not_found" }, 404);
+  // Recipient ranking and the email list use the 500 most recent emails of the deal.
   const messages = await loadMessages(env, `m.user_id = ?1 AND m.tag = ?2 AND ${VISIBLE}`, [user.id, tag], 500);
-  if (!messages.length) return json({ error: "not_found" }, 404);
-  return json({
-    tag,
-    totals: {
-      messages: messages.length,
-      opened: messages.filter((m) => m.summary.humanOpens > 0).length,
-      clicked: messages.filter((m) => m.summary.humanClicks > 0).length,
-    },
-    recipients: scoreRecipients(messages, now),
-    messages,
-  });
+  return json({ tag, totals, recipients: scoreRecipients(messages, now), messages });
 }
 
 // ---------------------------------------------------------------- signatures
 
 async function handleSignature(req: Request, env: Env, user: User, rawEmail: string, now: number): Promise<Response> {
-  const email = decodeURIComponent(rawEmail).trim().toLowerCase();
+  const email = (safeDecode(rawEmail) ?? "").trim().toLowerCase();
   if (!EMAIL_RE.test(email)) return json({ error: "invalid_email" }, 400);
   if (req.method === "GET") {
     const html = await getSignature(env, user.id, email);
@@ -456,7 +484,10 @@ async function logClick(env: Env, req: Request, id: string, target: string, now:
   const fp = fingerprint(req);
   if (await isFromSender(env, fp, msg.user_id, now)) return;
   if (msg.state === "draft") await env.DB.prepare("UPDATE messages SET state = 'sent' WHERE id = ?1").bind(id).run();
-  const c = classify(fp, now, msg.sent_at, num(env.AUTOMATED_WINDOW_SECONDS, 10) * 1000);
+  let c = classify(fp, now, msg.sent_at, num(env.AUTOMATED_WINDOW_SECONDS, 10) * 1000);
+  // Apple's mail privacy relay downloads images but never follows links, so a click that
+  // looks like it is a scanner: for clicks there is no "uncertain".
+  if (c.classification === "uncertain") c = { classification: "automated", confidence: "none", reason: c.reason };
   await env.DB.prepare(
     `INSERT INTO clicks (message_id, clicked_at, url, ip, user_agent, asn, as_org, country, classification, confidence, reason)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
@@ -531,11 +562,14 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext, user: Us
 
   if (root === "deals" && m === "GET") {
     if (seg.length === 1) return listDeals(env, user);
-    if (seg.length === 2) return dealDetail(env, user, decodeURIComponent(a), now);
+    if (seg.length === 2) {
+      const tag = safeDecode(a);
+      return tag === null ? json({ error: "invalid_tag" }, 400) : dealDetail(env, user, tag, now);
+    }
   }
 
   if (root === "digest" && seg.length === 1 && m === "GET") {
-    const hours = Math.min(Math.max(num(url.searchParams.get("hours"), 24), 1), 24 * 14);
+    const hours = Math.min(Math.max(Math.floor(num(url.searchParams.get("hours"), 24)), 1), 24 * 14);
     return json(await buildDigest(env, user.id, now, hours));
   }
 

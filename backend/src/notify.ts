@@ -48,6 +48,7 @@ export async function notifyUser(env: Env, user: User, n: Notice): Promise<Notif
       const res = await http.fetch(user.settings.webhookUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        redirect: "manual", // never follow a webhook's redirect to another host
         // "text" is what Slack-style incoming webhooks display; the rest is for automation tools.
         body: JSON.stringify({ text: `*${n.title}*\n${n.body}`, title: n.title, body: n.body, kind: n.kind, ...(n.data ?? {}) }),
       });
@@ -141,6 +142,8 @@ export interface Digest {
   since: number;
   until: number;
   sent: number;
+  /** Exact totals; the lists below are capped (50 / 50 / 20). */
+  counts: { opened: number; clicked: number; needsFollowUp: number };
   opened: ShapedMessage[];
   clicked: ShapedMessage[];
   /** Sent 3-14 days ago with no human open or click. */
@@ -150,38 +153,30 @@ export interface Digest {
 export async function buildDigest(env: Env, userId: string, now: number, hours = 24): Promise<Digest> {
   const since = now - hours * 3_600_000;
   const base = `m.user_id = ?1 AND ${VISIBLE}`;
-  const sent = await env.DB.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE ${base} AND m.sent_at >= ?2`)
-    .bind(userId, since)
-    .first<{ n: number }>();
-  const [opened, clicked, needsFollowUp] = await Promise.all([
-    loadMessages(
-      env,
-      `${base} AND m.id IN (SELECT message_id FROM opens WHERE classification = 'human' AND opened_at >= ?2)`,
-      [userId, since],
-      50,
-    ),
-    loadMessages(
-      env,
-      `${base} AND m.id IN (SELECT message_id FROM clicks WHERE classification = 'human' AND clicked_at >= ?2)`,
-      [userId, since],
-      50,
-    ),
-    loadMessages(
-      env,
-      `${base} AND m.sent_at BETWEEN ?2 AND ?3
+  const OPENED = `${base} AND m.id IN (SELECT message_id FROM opens WHERE classification = 'human' AND opened_at >= ?2)`;
+  const CLICKED = `${base} AND m.id IN (SELECT message_id FROM clicks WHERE classification = 'human' AND clicked_at >= ?2)`;
+  const FOLLOW = `${base} AND m.sent_at BETWEEN ?2 AND ?3
        AND NOT EXISTS (SELECT 1 FROM opens o WHERE o.message_id = m.id AND o.classification = 'human')
-       AND NOT EXISTS (SELECT 1 FROM clicks c WHERE c.message_id = m.id AND c.classification = 'human')`,
-      [userId, now - 14 * DAY_MS, now - 3 * DAY_MS],
-      20,
-    ),
+       AND NOT EXISTS (SELECT 1 FROM clicks c WHERE c.message_id = m.id AND c.classification = 'human')`;
+  const followBinds = [userId, now - 14 * DAY_MS, now - 3 * DAY_MS];
+  const count = async (where: string, binds: unknown[]) =>
+    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE ${where}`).bind(...binds).first<{ n: number }>())?.n ?? 0;
+  const [sent, nOpened, nClicked, nFollow, opened, clicked, needsFollowUp] = await Promise.all([
+    count(`${base} AND m.sent_at >= ?2`, [userId, since]),
+    count(OPENED, [userId, since]),
+    count(CLICKED, [userId, since]),
+    count(FOLLOW, followBinds),
+    loadMessages(env, OPENED, [userId, since], 50),
+    loadMessages(env, CLICKED, [userId, since], 50),
+    loadMessages(env, FOLLOW, followBinds, 20),
   ]);
-  return { since, until: now, sent: sent?.n ?? 0, opened, clicked, needsFollowUp };
+  return { since, until: now, sent, counts: { opened: nOpened, clicked: nClicked, needsFollowUp: nFollow }, opened, clicked, needsFollowUp };
 }
 
 export function digestNotice(d: Digest): Notice {
   const line = (m: ShapedMessage) => `• ${m.subject || "(no subject)"} → ${m.recipients.slice(0, 2).join(", ") || "?"}${m.recipients.length > 2 ? ` +${m.recipients.length - 2}` : ""}`;
-  const parts = [`${d.sent} sent`, `${d.opened.length} opened`, `${d.clicked.length} clicked`];
-  if (d.needsFollowUp.length) parts.push(`${d.needsFollowUp.length} need follow-up`);
+  const parts = [`${d.sent} sent`, `${d.counts.opened} opened`, `${d.counts.clicked} clicked`];
+  if (d.counts.needsFollowUp) parts.push(`${d.counts.needsFollowUp} need follow-up`);
   const sections: string[] = [];
   if (d.clicked.length) sections.push(`Clicked:\n${d.clicked.slice(0, 10).map(line).join("\n")}`);
   if (d.opened.length) sections.push(`Opened:\n${d.opened.slice(0, 10).map(line).join("\n")}`);
@@ -192,7 +187,7 @@ export function digestNotice(d: Digest): Notice {
     body: parts.join(" · "),
     path: "#digest",
     tag: "digest",
-    data: { details: sections.join("\n\n"), sent: d.sent, opened: d.opened.length, clicked: d.clicked.length, needsFollowUp: d.needsFollowUp.length },
+    data: { details: sections.join("\n\n"), sent: d.sent, ...d.counts },
   };
 }
 

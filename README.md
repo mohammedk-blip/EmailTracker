@@ -91,7 +91,7 @@ All `/…` API routes below need `Authorization: Bearer <key>`. The `API_KEY` se
 
 Email status is the best evidence seen: `clicked` → `opened` (high or medium) → `possibly_opened` (low only) → `automated_only` → `not_opened`.
 
-**Opens from the sender are dropped.** Every authenticated API call records the caller's IP and user agent *for that account*. Pixel hits matching either (`SENDER_MATCH=ip_or_ua`, within `SENDER_FINGERPRINT_DAYS`) aren't stored; they only add to `ignoredSenderOpens`.
+**Opens from the sender are dropped.** Every authenticated API call records the caller's IP, user agent and network (ASN) *for that account*. A pixel hit is treated as the sender's own, and only counted in `ignoredSenderOpens`, when it comes from the same IP (or the same IPv6 /64, i.e. the same home or office network), or has the same user agent **and** the same network as a known device (`SENDER_MATCH=ip_or_ua_network`, the default). A user agent alone is not used: everyone on the same Outlook or browser version has an identical one, so matching on it would hide real recipients. Other modes: `ip_or_ua` (user agent alone is enough), `ip`, `off`.
 
 **Retention.** A daily cron (`17 3 * * *`) deletes emails, opens and clicks older than `RETENTION_DAYS` (90), unsent individual copies and empty mobile drafts older than 7 days, and stale sender fingerprints. An hourly cron (`5 * * * *`) sends daily digests.
 
@@ -128,7 +128,7 @@ cd backend
 cp .dev.vars.example .dev.vars        # local API_KEY / LINK_SIGNING_SECRET
 npm run db:migrate:local
 npm run dev                           # http://localhost:8787
-npm test                              # 44 tests run inside the Workers runtime (vitest + local D1)
+npm test                              # 48 tests run inside the Workers runtime (vitest + local D1)
 npm run typecheck
 ```
 
@@ -269,7 +269,7 @@ The API can stay on `workers.dev`; only the URLs inside emails change. Old email
 * **Images off means no open.** Many clients (classic Outlook by default, many corporate setups) don't load images until the reader allows it. *Not opened* means "no pixel load", not "unread". Link clicks are the stronger signal.
 * **Proxies hide the reader.** Gmail, Apple and Yahoo fetch images from their own servers, so location and IP describe the provider, not the reader. Gmail opens are counted as human with medium confidence; Apple Mail Privacy Protection opens are only *Possibly opened*, because Apple downloads images even when nobody reads the email.
 * **Microsoft networks are labelled automated.** This catches Defender for Office 365 / Safe Links scanning. It will also label a real reader on an Azure-hosted desktop (Windows 365, AVD) as automated. Remove that rule in `backend/src/classify.ts` if most of your recipients use cloud desktops.
-* **Sender filtering by IP can hide real opens.** If you and the recipient share a public IP (same office, VPN, carrier-grade NAT), their opens are ignored. Use `SENDER_MATCH=ip` to match on IP only, or `off` to keep everything.
+* **Sender filtering can hide real opens, or count yours.** A recipient on your own network (same office, VPN, or the same app version on the same internet provider) is treated as you and ignored. Conversely, you re-reading Sent Items from a network the tracker hasn't seen you on yet (for example a phone on cellular before it has opened the add-in or dashboard there) is counted as an open. `SENDER_MATCH` changes the balance.
 * **Push notifications depend on the device.** They need a browser that supports Web Push; on iPhone and iPad the dashboard must be installed to the Home Screen. Delivery to real devices has not been tested from the build environment.
 * **Tested with a simulated Outlook.** The automated tests (`e2e/`) fake Outlook's API. On-send tracking, mobile signatures and From-switching have also been exercised in real Outlook clients; Send individually and the read-status tab have not yet.
 * **Tracking may need consent.** Under GDPR / ePrivacy (UK and EU), tracking pixels can require the recipient's consent or at least a privacy notice. Check this with counsel before using it on counterparties, and use the never-track list for anyone who must not be tracked.

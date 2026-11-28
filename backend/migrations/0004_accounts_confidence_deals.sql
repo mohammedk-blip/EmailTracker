@@ -45,14 +45,17 @@ UPDATE opens SET
 UPDATE clicks SET confidence = CASE WHEN classification = 'human' THEN 'high' ELSE 'none' END;
 
 -- Sender fingerprints and signatures become per-user.
-DROP TABLE IF EXISTS sender_fingerprints;
-CREATE TABLE sender_fingerprints (
+CREATE TABLE sender_fingerprints_v2 (
   user_id     TEXT NOT NULL,
   ip          TEXT NOT NULL,
   user_agent  TEXT NOT NULL,
   last_seen   INTEGER NOT NULL,
   PRIMARY KEY (user_id, ip, user_agent)
 );
+INSERT INTO sender_fingerprints_v2 (user_id, ip, user_agent, last_seen)
+  SELECT 'owner', ip, user_agent, last_seen FROM sender_fingerprints;
+DROP TABLE sender_fingerprints;
+ALTER TABLE sender_fingerprints_v2 RENAME TO sender_fingerprints;
 CREATE INDEX IF NOT EXISTS idx_fp_user_ua ON sender_fingerprints (user_id, user_agent);
 CREATE INDEX IF NOT EXISTS idx_fp_last_seen2 ON sender_fingerprints (last_seen);
 

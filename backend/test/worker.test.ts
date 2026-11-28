@@ -1,6 +1,6 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import worker, { purgeOld } from "../src/index";
+import worker, { ipv6Prefix64, purgeOld } from "../src/index";
 import { classify } from "../src/classify";
 import { messagePoints, scoreRecipients, tierFor } from "../src/engagement";
 import { localDayHour, runDigests } from "../src/notify";
@@ -236,16 +236,35 @@ describe("opens: confidence and classification", () => {
     expect(m.summary).toMatchObject({ humanOpens: 0, uncertainOpens: 1, automatedOpens: 0 });
   });
 
-  it("ignores opens from the sender's own IP or user agent, per account", async () => {
+  it("ignores opens from the account's own devices: same IP, or same user agent on the same network", async () => {
     const other = await newUser();
     await api("/me", "GET", undefined, other.key, RECIPIENT); // the other account uses the recipient's device
-    await register({ id: ID, sentAt: AGO() });
-    await open(ID, SENDER);
-    await open(ID, { "CF-Connecting-IP": "203.0.113.10", "User-Agent": RECIPIENT_UA });
-    await open(ID, { "CF-Connecting-IP": "192.0.2.99", "User-Agent": "SenderBrowser/1.0" });
-    await open(ID, RECIPIENT); // someone else's device is not *this* sender's device
-    const m = await one(ID);
+    // The sender's device is known with its network (ASN 701).
+    await call("/messages", { method: "POST", headers: { ...auth(), ...SENDER }, body: JSON.stringify({ id: ID, sentAt: AGO() }), cf: { asn: 701 } });
+    await open(ID, SENDER); // same IP and UA
+    await open(ID, { "CF-Connecting-IP": "203.0.113.10", "User-Agent": RECIPIENT_UA }); // same IP
+    await open(ID, { "CF-Connecting-IP": "192.0.2.99", "User-Agent": "SenderBrowser/1.0" }, { asn: 701 }); // same UA, same network, new IP
+    let m = await one(ID);
     expect(m.summary.ignoredSenderOpens).toBe(3);
+    expect(m.opens).toHaveLength(0);
+    // Same user agent on a different network is a recipient on the same app version, not the sender.
+    await open(ID, { "CF-Connecting-IP": "192.0.2.50", "User-Agent": "SenderBrowser/1.0" }, { asn: 7922 });
+    await open(ID, RECIPIENT); // another account's device is not *this* sender's device
+    m = await one(ID);
+    expect(m.summary.ignoredSenderOpens).toBe(3);
+    expect(m.opens).toHaveLength(2);
+  });
+
+  it("treats devices in the same IPv6 /64 as the same network", async () => {
+    expect(ipv6Prefix64("2600:4040:b64d:8900:6074:d03b:be70:8ba1")).toBe("2600:4040:b64d:8900:");
+    expect(ipv6Prefix64("203.0.113.10")).toBeNull();
+    expect(ipv6Prefix64("2001:db8::1")).toBeNull();
+    const mac = { "CF-Connecting-IP": "2600:4040:b64d:8900:6074:d03b:be70:8ba1", "User-Agent": "MacOutlook" };
+    await api("/messages", "POST", { id: ID, sentAt: AGO() }, KEY, mac);
+    await open(ID, { "CF-Connecting-IP": "2600:4040:b64d:8900:f5fd:18c2:e241:2113", "User-Agent": "iPhoneMail" }); // phone on the same Wi-Fi
+    await open(ID, { "CF-Connecting-IP": "2600:4040:aaaa:1111:f5fd:18c2:e241:2113", "User-Agent": "iPhoneMail" }); // someone else
+    const m = await one(ID);
+    expect(m.summary.ignoredSenderOpens).toBe(1);
     expect(m.opens).toHaveLength(1);
   });
 
@@ -274,6 +293,15 @@ describe("clicks", () => {
     const m = await one(ID);
     expect(m.clicks[0]).toMatchObject({ classification: "human", confidence: "high", url: "https://example.com/a?b=c" });
     expect(m.status).toBe("clicked");
+  });
+
+  it("a click from Apple's privacy relay is automated, never 'uncertain'", async () => {
+    const reg = await j(await register({ id: ID, sentAt: AGO(), links: ["https://example.com/a"] }));
+    const t = new URL(reg.trackedLinks["https://example.com/a"]);
+    await call(t.pathname + t.search, { headers: APPLE, redirect: "manual" });
+    const m = await one(ID);
+    expect(m.clicks[0]).toMatchObject({ classification: "automated", confidence: "none", reason: "apple_mpp" });
+    expect(m).toMatchObject({ status: "automated_only", confidence: "none" });
   });
 
   it("refuses unsigned or tampered URLs (no open redirect)", async () => {
@@ -311,6 +339,25 @@ describe("individual (per-recipient) sends", () => {
     expect(list[0]).toMatchObject({ id: copy.id, subject: "Teaser (edited)", source: "individual", tag: "Falcon", groupId: b.groupId, state: "sent" });
     expect((await api(`/messages/${ID}`)).status).toBe(404);
     expect((await j(await api(`/messages?group=${b.groupId}`))).messages).toHaveLength(1);
+  });
+
+  it("a reply or forward that quotes an unsent copy does not take over its record", async () => {
+    const b = await j(await api("/messages/batch", "POST", { subject: "Teaser", recipients: ["x@buyer.com"] }));
+    const copy = b.items[0];
+    // Forward to someone else, quoting the copy's pixel.
+    const fwd = await j(await register({ id: ID, subject: "FW: Teaser", recipients: ["y@other.com"], candidateIds: [copy.id] }));
+    expect(fwd.id).toBe(ID);
+    // Reply-all to several people.
+    const many = await j(await register({ id: ID2, subject: "RE: Teaser", recipients: ["x@buyer.com", "z@buyer.com"], candidateIds: [copy.id] }));
+    expect(many.id).toBe(ID2);
+    const draft = await env.DB.prepare("SELECT subject, recipients, state FROM messages WHERE id = ?1").bind(copy.id).first<any>();
+    expect(draft).toMatchObject({ subject: "Teaser", recipients: '["x@buyer.com"]', state: "draft" });
+    // A copy already confirmed by its own send is never reused either.
+    await register({ id: "confirmfirst00000001", subject: "Teaser", recipients: ["X@buyer.com"], candidateIds: [copy.id] });
+    await env.DB.prepare("UPDATE messages SET sent_at = sent_at + 5000 WHERE id = ?1").bind(copy.id).run();
+    const reply = await j(await register({ id: "replylater0000000001", subject: "RE: Teaser", recipients: ["x@buyer.com"], candidateIds: [copy.id] }));
+    expect(reply.id).toBe("replylater0000000001");
+    expect((await one(copy.id)).subject).toBe("Teaser");
   });
 
   it("an outside open confirms a copy that was sent without the on-send step", async () => {
@@ -522,6 +569,14 @@ describe("digest", () => {
     expect(d.opened.map((m: any) => m.subject)).toEqual(["Fresh"]);
     expect(d.clicked).toEqual([]);
     expect(d.needsFollowUp.map((m: any) => m.subject)).toEqual(["Stale"]);
+    expect(d.counts).toEqual({ opened: 1, clicked: 0, needsFollowUp: 1 });
+  });
+
+  it("answers odd input with 4xx or sensible defaults, not errors", async () => {
+    expect((await api("/deals/%E0%A4%A")).status).toBe(400);
+    expect((await api("/signatures/%E0%A4%A")).status).toBe(400);
+    expect((await api("/messages?limit=10.5&offset=0.7")).status).toBe(200);
+    expect((await api("/digest?hours=1.5")).status).toBe(200);
   });
 
   it("localDayHour handles time zones", () => {
