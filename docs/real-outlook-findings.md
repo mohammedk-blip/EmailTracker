@@ -128,10 +128,17 @@ When the two addresses were in the To line only as typed text that Outlook had n
   - Console: only `Unable to notify the host about Office.js runtime information: TypeError: OSF.OUtil.externalNativeFunctionExists is not a function` (warn) and `Warning: Office.js is loaded outside of Office client` (log). No errors.
 - **Send a test alert** was not clicked, because notifications did not turn on.
 
-### Run B — the owner's everyday Chrome: not done yet
+### Run B, first attempt — no API key saved in Chrome
 
 - Opening `dashboard.html` there went straight to Settings → Connection with the backend URL filled in and the **API key box empty**. The dashboard stores its key per browser (as the README says), so this Chrome has never had a key saved for the dashboard, or its site data was cleared.
 - Stopped there, per the rules (only the owner pastes the key).
+
+### Run B — the owner's everyday Chrome (done later the same day)
+
+- After the owner pasted the key and turned notifications on themselves: `Notification.permission === "granted"`, service worker `activated` for the add-in's origin, a push subscription exists, and Settings shows `On for: Mac · Chrome (last delivered Nov 28, 2026, 6:18 AM)`.
+- **Send a test alert** → "Test sent to 1 of 1 device(s)."; the line changed to `last delivered Nov 28, 2026, 6:33 AM`. Whether the macOS banner showed is for the owner to confirm (the session cannot see the screen).
+
+So turning notifications on works in a normal browser; it fails only where the browser refuses permission without asking.
 
 ### Note for the code owner
 
