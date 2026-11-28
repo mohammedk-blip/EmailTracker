@@ -62,31 +62,38 @@ What this means in practice:
 
 ### API
 
-| Method | Path | Auth | Purpose |
-|---|---|---|---|
-| `POST` | `/messages` | `Authorization: Bearer <API_KEY>` | Register a sent email: `{ id?, subject, recipients[], sender?, sentAt?, source?, links?[] }`. Returns `{ id, sentAt, pixelUrl, trackedLinks }`. Calling it again with the same `id` updates the record. |
-| `GET` | `/messages?limit=&offset=&sender=` | API key | List emails with their opens, clicks and a summary (`status`: `not_opened` / `automated_only` / `opened` / `clicked`). |
-| `GET` | `/messages/:id` | API key | One email. |
-| `PATCH` | `/messages/:id` | API key | Update `subject`, `recipients` or `sentAt` (used by the mobile flow). |
-| `GET` | `/o/:id.gif` | none | Returns a 1×1 transparent GIF with no-cache headers and logs the open in the background. Unknown ids still get the GIF. |
-| `GET` | `/l/:id?u=<url>&s=<sig>` | none | Logs the click, then `302` redirects to `u`. `s` is an HMAC of `id + url`. Unsigned or altered links get a `400`, so the endpoint can't be abused as an open redirect. |
-| `GET` | `/health` | none | Liveness check. |
+All `/…` API routes below need `Authorization: Bearer <key>`. The `API_KEY` secret is the built-in **owner** (admin) account; other people get their own keys (see *Accounts*). Every account sees only its own data.
 
-**Open and click classification.** The first matching rule wins and its reason is stored:
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/messages` | Register a sent email: `{ id?, subject, recipients[], sender?, sentAt?, source?, links?[], tag?, candidateIds?[] }`. Returns `{ tracked, id, pixelUrl, trackedLinks, signature, origins }`. Same `id` again updates it. If a recipient is on the never-track list it returns `{ tracked: false }` and stores nothing. |
+| `POST` | `/messages/batch` | "Send individually": pre-registers one hidden draft per recipient (max 50) and returns a pixel and tracked links for each. |
+| `GET` | `/messages?limit=&offset=&sender=&tag=&ids=` | Emails with opens, clicks, `status` and `confidence`. |
+| `GET` `PATCH` `DELETE` | `/messages/:id` | One email; update `subject`, `recipients`, `sender`, `tag`, `sentAt`; delete it with its events. |
+| `GET` | `/deals`, `/deals/:tag` | Deal (tag) summaries; one deal with per-recipient engagement ranking. |
+| `GET` | `/digest?hours=24` | Opened, clicked and needs-follow-up lists (same content as the daily digest). |
+| `GET` `PATCH` | `/me` | Your account and settings (never-track list, alerts, webhook, digest time). |
+| `GET` `POST` | `/users`, `DELETE /users/:id`, `POST /users/:id/rotate-key` | Admin only: manage team accounts. A new key is shown once; only its hash is stored. |
+| `GET` `PUT` `DELETE` | `/signatures/:email` | Mobile signature per sending address. |
+| `GET` | `/push/key`, `/push/subscriptions`; `POST`/`DELETE /push/subscribe`; `POST /push/test` | Browser push notifications. |
+| `GET` | `/o/:id.gif` (public) | 1×1 transparent GIF with no-cache headers; logs the open in the background. |
+| `GET` | `/l/:id?u=<url>&s=<sig>` (public) | Logs the click, then `302` redirects. `s` is an HMAC of `id + url`, so the endpoint can't be used as an open redirect. |
+| `GET` | `/health` (public) | Liveness check. |
 
-| Reason | Signal |
-|---|---|
-| `apple_mpp` | User agent is exactly `Mozilla/5.0`, or the network belongs to Apple (Apple Mail Privacy Protection prefetch) |
-| `google_image_proxy` / `yahoo_image_proxy` | `GoogleImageProxy` / `ggpht.com` / `YahooMailProxy` in the user agent |
-| `security_scanner:<vendor>` | Mimecast, Proofpoint, Barracuda, Cisco/IronPort, Trend Micro, Sophos or Forcepoint in the user agent or network owner. **Microsoft-owned networks** are treated as Defender / Safe Links scanning. |
-| `bot_user_agent` / `empty_user_agent` | Crawlers, link-preview fetchers, `curl`, `python-requests`, etc. |
-| `too_soon_after_send` | Open or click less than `AUTOMATED_WINDOW_SECONDS` (10) after `sentAt` |
+**Confidence.** Every open and click gets a confidence that a real person was behind it:
 
-"Network owner" means Cloudflare's `request.cf.asOrganization` for the caller's IP.
+| Confidence | Shown as | When |
+|---|---|---|
+| **high** | Human · high confidence | Ordinary mail client or browser on an ordinary network, more than 10 seconds after sending |
+| **medium** | Human · medium confidence | Fetched through Gmail's or Yahoo's image proxy after the send window. Gmail fetches when the email is opened, so this is almost certainly a real open, but the reader's location and device are hidden. |
+| **low** | Uncertain · low confidence | Apple Mail Privacy Protection. Apple downloads images whether or not the email is read, so it can't prove a read. Gives the status *Possibly opened*. |
+| **none** | Automated | Security scanners (Mimecast, Proofpoint, Barracuda, Cisco, Trend Micro, Sophos, Forcepoint, Microsoft-owned networks = Defender / Safe Links), Google's network without the image-proxy user agent (Gmail scanning on delivery), bots and HTTP tools, and anything within `AUTOMATED_WINDOW_SECONDS` (10) of sending |
 
-**Opens from the sender are dropped.** Every authenticated API call records the caller's IP and user agent. Pixel hits that match either one (`SENDER_MATCH=ip_or_ua`, within `SENDER_FINGERPRINT_DAYS`) aren't stored, so you re-reading your Sent Items isn't counted. They only add to `ignoredSenderOpens`.
+Email status is the best evidence seen: `clicked` → `opened` (high or medium) → `possibly_opened` (low only) → `automated_only` → `not_opened`.
 
-**Retention.** A daily cron (`17 3 * * *`) deletes emails, opens and clicks older than `RETENTION_DAYS` (90), and sender fingerprints older than 30 days.
+**Opens from the sender are dropped.** Every authenticated API call records the caller's IP and user agent *for that account*. Pixel hits matching either (`SENDER_MATCH=ip_or_ua`, within `SENDER_FINGERPRINT_DAYS`) aren't stored; they only add to `ignoredSenderOpens`.
+
+**Retention.** A daily cron (`17 3 * * *`) deletes emails, opens and clicks older than `RETENTION_DAYS` (90), unsent individual copies and empty mobile drafts older than 7 days, and stale sender fingerprints. An hourly cron (`5 * * * *`) sends daily digests.
 
 ### Deploy
 
@@ -121,9 +128,11 @@ cd backend
 cp .dev.vars.example .dev.vars        # local API_KEY / LINK_SIGNING_SECRET
 npm run db:migrate:local
 npm run dev                           # http://localhost:8787
-npm test                              # 20 tests run inside the Workers runtime (vitest + local D1)
+npm test                              # 44 tests run inside the Workers runtime (vitest + local D1)
 npm run typecheck
 ```
+
+Browser end-to-end tests with a simulated Outlook (dashboard, compose pane, individual sends, on-send, read status, mobile handlers) and a smoke test for a deployed environment are in [`e2e/`](e2e/README.md).
 
 Smoke test with curl:
 
@@ -209,12 +218,56 @@ Microsoft's "no item context" option (`SupportsNoItemContext`) isn't used. Per M
 
 ---
 
-## 4. Limits, accuracy and privacy
+## 4. Features
 
-* **One pixel per email, not per recipient.** With several recipients you can see that *someone* opened it, but not who.
+### Deals and engagement ranking
+Give an email a **Deal / tag** in the compose pane (or add one later from the Emails tab). The **Deals** tab groups emails by deal and ranks recipients:
+
+* Score per email: first human open 10, each further open +3 (up to 3), a low-confidence open alone 3, first human click 25, further clicks +5 (up to 2).
+* Recency multiplier: activity in the last 2 days ×1, 7 days ×0.7, 30 days ×0.4, older ×0.2.
+* An email sent to several people shares one pixel, so its points are split between them and the recipient is marked **Shared**.
+* **Hot** ≥ 30, **Warm** ≥ 10, **Cold** > 0. It is a heuristic for prioritising follow-ups, not a measurement.
+
+### Send individually (per-recipient tracking)
+One email carries one pixel, so with several recipients you only learn that *someone* opened it. **Send individually** (compose pane) turns the draft into one draft per recipient (To, Cc and Bcc; max 50), each with its own pixel and its own tracked links. You send each draft and discard the original. Opens, clicks and deal scores are then exact per person.
+
+* Attachments are not copied to the new drafts; add them to each, or share files as links.
+* Bodies over about 30,000 characters can't be copied.
+* Copies are hidden from lists until they are actually sent (their own on-send step, or the first open from outside your devices, confirms them).
+* This uses Outlook's "open a new pre-filled message" function. It has been tested with a simulated Outlook only; check how your Outlook handles signatures in the new drafts before relying on it.
+
+### Never-track list
+**Settings → Never-track list**: addresses (`counsel@lawfirm.com`) or whole domains (`regulator.gov`, which also covers subdomains). If any recipient matches, the email goes out with no pixel and no tracked links, nothing is stored, and Send individually skips that person. It is enforced by the backend, so it applies on desktop, web and mobile.
+
+### Alerts and daily digest
+* **Alerts**: the first human open and the first human click of each email (never for automated or low-confidence opens).
+* **Digest**: once a day at your chosen hour and time zone: what was sent, opened and clicked in the last 24 hours, and emails sent 3–14 days ago that nobody has opened. Days with nothing to report are skipped. The **Digest** tab shows the same lists at any time.
+* **Delivery**:
+  * *Browser push notifications* from the dashboard. Open the dashboard on the device, go to **Settings → Notifications on this device → Turn on**. On iPhone/iPad, first use Share → **Add to Home Screen** and open it from there (Apple only allows push for installed web apps). Notifications are end-to-end encrypted (Web Push, RFC 8291); the VAPID key pair is generated on first use and kept in D1.
+  * *Webhook* (optional): alerts and digests are POSTed as JSON with a `text` field, which Slack-style incoming webhooks display and automation tools (Power Automate, Zapier) can turn into an email or Teams message.
+* There is no built-in email delivery: Cloudflare can only send email from a domain hosted on Cloudflare.
+
+### Status inside Outlook
+Open any tracked email you sent (for example in Sent Items) and open the pane: the **This email** tab shows its status, every open and click with confidence, and lets you set its deal tag. With the pane pinned it follows whichever email you select.
+
+### Accounts (per-user keys)
+The `API_KEY` secret is the owner/admin. Under **Settings → Team** the admin adds people; each gets a personal key (shown once) to paste into their own add-in or dashboard. Each account has its own emails, deals, signatures, never-track list, alert settings and "own devices" list. Removing a person deletes their data. To change the owner key, run `wrangler secret put API_KEY`.
+
+### Custom tracking domain (optional)
+By default pixel and link URLs use the Worker's `workers.dev` address. To use your own domain:
+
+1. The domain's DNS must be on Cloudflare. Add a custom domain for the Worker, e.g. `t.example.com` (Workers & Pages → outlook-tracker → Settings → Domains & Routes).
+2. Set the `TRACKING_ORIGINS` variable in `backend/wrangler.jsonc` to a JSON map from sender domain to origin, with `*` as the default, e.g. `{"granadafunds.com":"https://t.granadafunds.com","*":"https://t.elgwailykamal.com"}`, and redeploy.
+
+The API can stay on `workers.dev`; only the URLs inside emails change. Old emails keep working on the old address.
+
+## 5. Limits, accuracy and privacy
+
+* **One pixel per email.** With several recipients you can see that *someone* opened it, but not who, unless you use **Send individually**.
 * **Images off means no open.** Many clients (classic Outlook by default, many corporate setups) don't load images until the reader allows it. *Not opened* means "no pixel load", not "unread". Link clicks are the stronger signal.
-* **Proxies hide the reader.** Gmail, Apple MPP and Yahoo fetch images from their own servers, so location and IP describe Google or Apple, not the reader. Apple MPP fires even when nobody reads the email.
+* **Proxies hide the reader.** Gmail, Apple and Yahoo fetch images from their own servers, so location and IP describe the provider, not the reader. Gmail opens are counted as human with medium confidence; Apple Mail Privacy Protection opens are only *Possibly opened*, because Apple downloads images even when nobody reads the email.
 * **Microsoft networks are labelled automated.** This catches Defender for Office 365 / Safe Links scanning. It will also label a real reader on an Azure-hosted desktop (Windows 365, AVD) as automated. Remove that rule in `backend/src/classify.ts` if most of your recipients use cloud desktops.
 * **Sender filtering by IP can hide real opens.** If you and the recipient share a public IP (same office, VPN, carrier-grade NAT), their opens are ignored. Use `SENDER_MATCH=ip` to match on IP only, or `off` to keep everything.
-* **One shared API key.** Anyone with the key can read every tracked email. The task pane's *Only mine* filter is a convenience, not access control. For a team, give each person their own deployment, or add per-user keys before sharing one backend.
-* **Tracking may need consent.** Under GDPR / ePrivacy (UK and EU), tracking pixels can require the recipient's consent or at least a privacy notice. Check this with counsel before using it on counterparties, and say so in your email footer or privacy policy where required.
+* **Push notifications depend on the device.** They need a browser that supports Web Push; on iPhone and iPad the dashboard must be installed to the Home Screen. Delivery to real devices has not been tested from the build environment.
+* **Tested with a simulated Outlook.** The automated tests (`e2e/`) fake Outlook's API. On-send tracking, mobile signatures and From-switching have also been exercised in real Outlook clients; Send individually and the read-status tab have not yet.
+* **Tracking may need consent.** Under GDPR / ePrivacy (UK and EU), tracking pixels can require the recipient's consent or at least a privacy notice. Check this with counsel before using it on counterparties, and use the never-track list for anyone who must not be tracked.
