@@ -21,7 +21,8 @@
     "validate": "office-addin-manifest validate manifest.xml",
     "watch": "webpack --mode development --watch",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "deploy": "TRACKER_API_URL=https://outlook-tracker.mohammedk.workers.dev ADDIN_PUBLIC_URL=https://outlook-tracker-addin.mohammedk.workers.dev/ webpack --mode production && npx --yes wrangler@4 deploy"
   },
   "dependencies": {
     "@fluentui/react-components": "^9.55.1",

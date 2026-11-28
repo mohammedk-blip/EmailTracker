@@ -16,6 +16,16 @@ Recipient clicks link   ──GET /l/{id}?u=&s=─▶ Worker: log click → 302 
 Task pane ──GET /messages──▶ Worker: emails + opens + clicks + summary
 ```
 
+### Current deployment
+
+| Part | URL | Redeploy |
+|---|---|---|
+| Backend Worker + D1 (`outlook-tracker`) | https://outlook-tracker.mohammedk.workers.dev | `cd backend && npx wrangler deploy` |
+| Add-in static files (`outlook-tracker-addin`, Workers static assets) | https://outlook-tracker-addin.mohammedk.workers.dev | `cd addin && npm run deploy` (builds with the URLs above, then `wrangler deploy`) |
+| Manifest to sideload or upload | https://outlook-tracker-addin.mohammedk.workers.dev/manifest.xml | — |
+
+The add-in is hosted with **Workers static assets** (`addin/wrangler.jsonc`), Cloudflare's successor to Pages, rather than a classic Pages project. `npm run deploy` sets environment variables inline, so on Windows run it from Git Bash or WSL.
+
 ---
 
 ## 1. What Outlook supports, by client

@@ -21,7 +21,7 @@
   "vars": {
     // Origin(s) that host the add-in, comma separated. Must match the add-in's
     // SourceLocation host, e.g. "https://addin.example.com". Use "*" only for testing.
-    "ALLOWED_ORIGINS": "https://localhost:3000",
+    "ALLOWED_ORIGINS": "https://outlook-tracker-addin.mohammedk.workers.dev,https://localhost:3000",
     "RETENTION_DAYS": "90",
     "AUTOMATED_WINDOW_SECONDS": "10",
     // "ip_or_ua" | "ip" | "off"
