@@ -3,6 +3,7 @@ import { Button, Field, MessageBar, MessageBarBody, makeStyles, tokens } from "@
 import { cleanSignatureHtml, extractSignatureFromBody, MAX_SIGNATURE_CHARS } from "../../shared/signature";
 import { signatureToHtml } from "../../shared/tracking";
 import { composeItem, getBodyHtml } from "../../shared/mailbox";
+import { reportPaneError } from "../../shared/report";
 
 const useStyles = makeStyles({
   editor: {
@@ -81,6 +82,7 @@ const SignatureEditor: React.FC<Props> = ({ value, onChange, canImport }) => {
       }
       apply(sig, "Signature imported from this email.");
     } catch (e) {
+      reportPaneError("signature.import", e);
       setNote({ intent: "error", text: e instanceof Error ? e.message : String(e) });
     }
   };

@@ -12,6 +12,7 @@ import {
 } from "../../shared/api";
 import { DEFAULT_DASHBOARD_URL, type TrackerSettings } from "../../shared/config";
 import { currentPushEndpoint, disablePush, enablePush, pushSupport } from "../../shared/push";
+import { reportPaneError } from "../../shared/report";
 import { fmt, useCommonStyles, useLoad } from "./common";
 
 type Msg = { ok: boolean; text: string } | null;
@@ -51,6 +52,7 @@ export function AccountForm({ settings, account, onSaved }: { settings: TrackerS
       onSaved(saved);
       setMsg({ ok: true, text: "Account settings saved." });
     } catch (e) {
+      reportPaneError("account.save", e, {}, settings);
       setMsg({ ok: false, text: errText(e) });
     }
   };
@@ -123,11 +125,12 @@ export function PushSettings({ settings, inOutlook }: { settings: TrackerSetting
   }, []);
   const dashboard = DEFAULT_DASHBOARD_URL;
 
-  const run = async (fn: () => Promise<string>) => {
+  const run = async (where: string, fn: () => Promise<string>) => {
     setBusy(true);
     try {
       setMsg({ ok: true, text: await fn() });
     } catch (e) {
+      reportPaneError(where, e, {}, settings);
       setMsg({ ok: false, text: errText(e) });
     } finally {
       setBusy(false);
@@ -173,11 +176,11 @@ export function PushSettings({ settings, inOutlook }: { settings: TrackerSetting
       ) : (
         <div className={styles.row}>
           {endpoint ? (
-            <Button disabled={busy} onClick={() => run(async () => (await disablePush(settings), "Notifications turned off on this device."))}>
+            <Button disabled={busy} onClick={() => run("push.disable", async () => (await disablePush(settings), "Notifications turned off on this device."))}>
               Turn off on this device
             </Button>
           ) : (
-            <Button appearance="primary" disabled={busy} onClick={() => run(async () => (await enablePush(settings), "Notifications are on for this device."))}>
+            <Button appearance="primary" disabled={busy} onClick={() => run("push.enable", async () => (await enablePush(settings), "Notifications are on for this device."))}>
               Turn on notifications on this device
             </Button>
           )}
@@ -188,7 +191,7 @@ export function PushSettings({ settings, inOutlook }: { settings: TrackerSetting
           size="small"
           disabled={busy}
           onClick={() =>
-            run(async () => {
+            run("push.test", async () => {
               const r = await pushTest(settings);
               const ok = r.push.filter((p) => typeof p.status === "number" && p.status >= 200 && p.status < 300).length;
               const hook = r.webhook === null ? "" : ` Webhook: ${r.webhook}.`;
@@ -221,6 +224,7 @@ export function TeamSettings({ settings, account }: { settings: TrackerSettings;
       await fn();
       users.reload();
     } catch (e) {
+      reportPaneError("team.action", e, {}, settings);
       setMsg({ ok: false, text: errText(e) });
     }
   };

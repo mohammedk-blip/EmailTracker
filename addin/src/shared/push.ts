@@ -5,6 +5,7 @@
  */
 import { getPushKey, pushSubscribe, pushUnsubscribe } from "./api";
 import type { TrackerSettings } from "./config";
+import { mark } from "./mailbox";
 
 export type PushSupport = "ok" | "needs-install" | "unsupported";
 
@@ -47,12 +48,17 @@ export async function currentPushEndpoint(): Promise<string | null> {
 
 export async function enablePush(s: TrackerSettings): Promise<void> {
   if (pushSupport() !== "ok") throw new Error("This browser doesn't support push notifications.");
+  mark(`push: permission before asking = ${Notification.permission}`);
   const permission = await Notification.requestPermission();
+  mark(`push: permission after asking = ${permission}`);
   if (permission !== "granted") throw new Error("Notifications were not allowed. Enable them for this site in your browser or phone settings.");
   const reg = await registration();
+  mark("push: service worker ready");
   const { publicKey } = await getPushKey(s);
   const existing = await reg.pushManager.getSubscription();
+  mark(existing ? "push: reusing this browser's subscription" : "push: subscribing");
   const sub = existing ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) as BufferSource }));
+  mark("push: subscribed");
   const json = sub.toJSON();
   await pushSubscribe(s, { endpoint: json.endpoint, keys: json.keys, origin: location.origin, label: deviceLabel() });
 }

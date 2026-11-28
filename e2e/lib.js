@@ -54,7 +54,9 @@ const officeStub = (mode, opts = {}) => `
       mailbox: {
         userProfile: { emailAddress: O.mailbox || 'mo@example.com' },
         addHandlerAsync(t, h) { window.__itemChanged = h; }, removeHandlerAsync() {},
-        displayNewMessageFormAsync(p, cb) { window.__forms.push(p); later(cb, ok()); },
+        // Real Outlook only offers displayNewMessageForm* while READING an email (Microsoft: "Applicable Outlook
+        // mode: Read"). Pass realCompose: true to get a compose-mode mailbox without them, as in real Outlook.
+        ...(O.realCompose && '${mode}' === 'compose' ? {} : { displayNewMessageFormAsync(p, cb) { window.__forms.push(p); later(cb, ok()); } }),
         item: '${mode}' === 'read' ? read : compose,
       },
     },

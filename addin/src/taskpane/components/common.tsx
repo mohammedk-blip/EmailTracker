@@ -13,6 +13,7 @@ import {
 } from "@fluentui/react-components";
 import { deleteMessage, updateMessage, type Confidence, type Tier, type TrackedEvent, type TrackedMessage } from "../../shared/api";
 import type { TrackerSettings } from "../../shared/config";
+import { reportPaneError } from "../../shared/report";
 
 export const useCommonStyles = makeStyles({
   col: { display: "flex", flexDirection: "column", gap: "12px" },
@@ -291,6 +292,7 @@ export function useLoad<T>(fn: () => Promise<T>, deps: React.DependencyList, ref
     try {
       setData(await fn());
     } catch (e) {
+      reportPaneError("load", e);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);

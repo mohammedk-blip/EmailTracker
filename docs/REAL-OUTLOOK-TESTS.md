@@ -52,8 +52,8 @@ The add-in is already installed in the owner's mailboxes (`mohammed@elgwailykama
 | Step | Command |
 |---|---|
 | Backend unit tests (48, run in the Workers runtime) | `cd backend && npm test && npm run typecheck` |
-| Add-in unit tests (18) | `cd addin && npm test && npm run typecheck` |
-| Browser tests with a simulated Outlook (44 checks) | see `e2e/README.md` |
+| Add-in unit tests (26) | `cd addin && npm test && npm run typecheck` |
+| Browser tests with a simulated Outlook (46 checks) | `bash e2e/run-local.sh` (details in `e2e/README.md`) |
 | Smoke test against the live site, under a temporary account | `E2E_API=… E2E_ADDIN=… E2E_KEY=$(sed -n 's/^API_KEY=//p' secrets.local.txt) node e2e/t3_smoke.js` |
 
 ### Deploying
@@ -72,8 +72,9 @@ The add-in is already installed in the owner's mailboxes (`mohammed@elgwailykama
 
 - The add-in reports what its event handlers did to the backend (`POST /diag`, kept 7 days). Read them with
   `npx wrangler d1 execute outlook-tracker --remote --command "SELECT datetime(created_at/1000,'unixepoch') t, body FROM diag ORDER BY id DESC LIMIT 20"`.
-  The task pane itself does not report errors yet; adding that (for "Send individually" and for
-  turning on notifications) is a good first improvement.
+  The task pane and the dashboard report the errors they show the same way (`handler: "pane-error"`,
+  with `where`, the error, the last steps and what the Outlook client offers). To see only those, add
+  `WHERE body LIKE '%pane-error%'`. Reports never contain subjects, recipients or message bodies.
 - Classic Outlook on Windows loads `launchevent.js` in a JavaScript-only runtime: keep that bundle free
   of DOM APIs and never let a tracking failure block sending (`event.completed({ allowEvent: true })` always).
 - Outlook mobile can only set the signature, not edit the body; see README section 1.

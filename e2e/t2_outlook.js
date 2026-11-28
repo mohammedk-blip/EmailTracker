@@ -40,6 +40,20 @@ const pixelIds = (html) => [...html.matchAll(/localhost:8787\/o\/([A-Za-z0-9_-]+
   check('compose pane: no page errors', errors.length === 0, errors.join(' | '));
   await page.context().close();
 
+  // ---- S3b: an error shown in the pane is also reported to the tracker (POST /diag), with no message content
+  ({ page, errors } = await open(browser, `${A}/taskpane.html`, 'compose', { settings: { ...SETTINGS, diagnostics: true }, realCompose: true, to: ['x@buyer-x.com', 'y@buyer-y.com'], subject: 'Secret subject' }));
+  const diag = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/diag')) diag.push(r.postData() || ''); });
+  await page.getByRole('button', { name: 'Create individual drafts…' }).click();
+  await page.getByRole('button', { name: 'Prepare 2 drafts' }).click();
+  await page.getByRole('button', { name: 'Open draft' }).first().click({ timeout: 15000 });
+  await page.getByText(/displayNewMessageForm is not a function/).waitFor({ timeout: 8000 });
+  await page.waitForTimeout(500);
+  const rep = diag.map((d) => JSON.parse(d)).find((d) => d.handler === 'pane-error');
+  check('pane error: reported to the tracker with where it failed and what Outlook offers', !!rep && rep.where === 'compose.individual.openDraft' && /is not a function/.test(rep.error.message) && rep.client.surface === 'pane-compose' && rep.client.api.displayNewMessageFormAsync === 'undefined', JSON.stringify(rep || diag).slice(0, 400));
+  check('pane error: report has no subject or recipients', diag.length > 0 && !diag.some((d) => /Secret subject|buyer-x|buyer-y/.test(d)), diag.join(' ').slice(0, 300));
+  await page.context().close();
+
   // ---- S4: on-send inside one of the individual drafts keeps its id
   ({ page, errors } = await open(browser, `${A}/commands.html`, 'compose', { settings: SETTINGS, to: ['x@buyer-x.com'], subject: 'Falcon teaser', body: forms[0].htmlBody }));
   await page.waitForFunction(() => window.__h && window.__h.onMessageSendHandler);

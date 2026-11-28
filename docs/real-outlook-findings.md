@@ -1,0 +1,148 @@
+# Real-Outlook findings
+
+Written by the local Claude Code session on the owner's Mac. Newest work is described per roadmap item;
+the numbered sections below follow the "What to find out" list in `REAL-OUTLOOK-TESTS.md`.
+
+- Client for everything below unless stated: Outlook on the web (`outlook.office.com`, which redirects to
+  `https://outlook.cloud.microsoft/mail/`) in the Claude desktop app's built-in browser (Chromium 156), macOS,
+  mailbox `mohammed@granadafunds.com`, 2026-11-28.
+- Screenshots are kept on the Mac in `docs/real-outlook-screenshots/` and are **not** committed: the
+  repository is public and some show the owner's inbox.
+- Driving the pane from that browser: clicks inside the add-in's iframe only land at the browser pane's own
+  size (not while a larger viewport is emulated), and the iframe's console and network log cannot be read.
+  That is what roadmap item B1 was for.
+
+## B1. The pane now reports its own errors (done 2026-11-28)
+
+After deploying `addin/src/shared/report.ts`, repeating the failing **Open draft** click from section 1
+produced this row in the live `diag` table (shortened), with no screenshots needed:
+
+```json
+{ "handler": "pane-error", "where": "compose.individual.openDraft",
+  "error": { "message": "r.displayNewMessageForm is not a function", "name": "TypeError" },
+  "index": 0, "of": 2,
+  "trace": ["… 28687ms start fetch POST /messages/batch", "28806ms fetch status 201",
+            "36280ms openCompose: async=undefined sync=undefined"],
+  "client": { "surface": "pane-compose", "host": "Outlook", "platform": "OfficeOnline", "version": "0.0.0.0" } }
+```
+
+`sessionData.getAsync tracker.tag` and `tracker.links` show as `fail` in the trace; that is the normal
+"key not set yet" answer, not a fault.
+
+## 1. "Send individually" — root cause found
+
+**Result: `Open draft` fails immediately with `n.displayNewMessageForm is not a function`. No window or tab opens. It is not a pop-up blocker.**
+
+### What I did and saw
+
+1. **New mail.** The Email Tracker pane was already pinned and opened by itself in compose mode (tabs: This email, Emails, Deals, Digest, Settings).
+2. Recipients `mohammedk@gmail.com` and `contact@granadafunds.com` (Outlook resolved the second to the display name "Granada Ventures"), subject `Local test individual 05:35`, one-line body. The default signature was present (`id="Signature"`, a "Book time to meet with me" Bookings block with one image).
+3. **Create individual drafts…** → pane showed: "This prepares 2 separate drafts of “Local test individual 05:35”, one each to: mohammedk@gmail.com, contact@granadafunds.com. …". Checkbox "Leave my signature out of the copies" left ticked (default).
+4. **Prepare 2 drafts** → after about 2 seconds: "2 tracked copies are ready. Open each draft, check it, and send it. When you're done, discard this original." No "Skipped" line, no error bar. So the backend batch call succeeded (two more unsent copies are now registered).
+5. **Open draft** (first recipient) →
+   - No new compose window, no new tab (browser tab list unchanged), no pop-up-blocked indicator.
+   - Text next to the recipient, exactly: `mohammedk@gmail.com · n.displayNewMessageForm is not a function`
+   - The button stayed "Open draft" (no ✓).
+6. **Open all** → the second recipient got the same error, exactly: `contact@granadafunds.com · n.displayNewMessageForm is not a function`. Still no window or tab.
+7. Step 4 of the test plan (check body, signature, pixel, send, "taking longer than expected" dialog) could not be done because no draft ever opened.
+8. Discarded the original draft (Discard → OK). Drafts count went from 16 to 15.
+
+### What the error means
+
+In `addin/src/shared/individual.ts` (`openCompose`, lines 36–50):
+
+- `typeof mb.displayNewMessageFormAsync === "function"` was **false** (otherwise the async branch would have run and any error would be Outlook's own message).
+- The fallback `mb.displayNewMessageForm(params)` then threw a `TypeError` because that is **also undefined**. `n` is the minified `Office.context.mailbox`.
+
+So in Outlook on the web, **in compose mode, `Office.context.mailbox` has neither `displayNewMessageFormAsync` nor `displayNewMessageForm`.**
+
+Microsoft's reference agrees (learn.microsoft.com, `Office.Mailbox`, preview view, page last updated 2026-06-26):
+
+| Method | API set | Applicable Outlook mode |
+|---|---|---|
+| `displayNewMessageForm` | Mailbox 1.6 | **Read** |
+| `displayNewMessageFormAsync` (both overloads) | Mailbox 1.9 | **Read** |
+
+Neither is listed for Compose. The feature's button lives in the compose pane, so it can never work as written.
+
+Why the automated tests passed: the simulated Outlook in `e2e/lib.js:57` provides `displayNewMessageFormAsync` in every context, including compose.
+
+### Console and network
+
+- The pane is a cross-origin iframe; this browser tooling could not read the iframe's own console or network log. The error is caught in `ComposePanel.tsx` `openOne` and shown in the pane, so nothing would have been logged to the console anyway.
+- The top-level Outlook page's console had only Outlook's own noise (404s, a CSP block of `js.monitor.azure.com`, a CORS failure on `outlook.office365.com/connectors/autodiscover`). Nothing mentioned the add-in.
+
+### Smaller observation (same test)
+
+When the two addresses were in the To line only as typed text that Outlook had not yet turned into recipient chips, **Create individual drafts…** answered: "Add at least two recipients (To, Cc or Bcc) to send individually." This happened because of how the automation typed; a person normally gets chips. It does mean unresolved text in To/Cc/Bcc is not counted, and the message appears at the very bottom of the pane, below the fold in a short pane, so the click can look like it did nothing.
+
+### Ideas for the fix (not tested)
+
+- Open the copies from a context where the function exists (a read-mode pane), or
+- stop relying on `displayNewMessageForm*` for this feature and create the per-recipient drafts another way.
+- Whatever is chosen, make the e2e fake leave these two methods out in compose mode so the test would have caught this.
+
+### Screenshots (`docs/real-outlook-screenshots/`)
+
+- `01-unresolved-recipients-message.jpg` — the "Add at least two recipients" message
+- `02-two-copies-ready.jpg` — "2 tracked copies are ready"
+- `03-open-draft-error.jpg` — error after **Open draft**
+- `04-open-all-error.jpg` — both errors after **Open all**
+- `05-full-window-both-errors.jpg` — whole Outlook window with the draft and both errors
+
+## 2. Notifications — partly run; the owner's original failure is NOT reproduced yet
+
+**Result so far: tested only in the Claude desktop app's built-in browser, where notification permission is already "denied" before anything is clicked. That is a limit of that browser, so it does not explain what the owner saw earlier. A run in the owner's everyday Chrome is still needed and is waiting on the owner pasting the API key there.**
+
+### Run A — Claude desktop app's built-in browser (the owner opened the dashboard here; key already saved)
+
+- User agent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Claude/7.37095.0 Chrome/156.0.8078.100 Safari/537.36`
+- Before clicking: `serviceWorker`, `PushManager` and `Notification` all exist, secure context is true, `Notification.permission === "denied"`, no service worker registered.
+- Settings → **Notifications on this device** showed: "Not turned on for any device yet."
+- Clicked **Turn on notifications on this device** →
+  - Message shown, exactly: "Notifications were not allowed. Enable them for this site in your browser or phone settings."
+  - `Notification.permission` still `"denied"`; because it was denied beforehand, the browser would not have shown a permission prompt.
+  - No service worker was registered and no `/push/…` request was made. This matches `addin/src/shared/push.ts` `enablePush`: it throws at the permission check (line 51) before `registration()` and `getPushKey()`.
+  - Console: only `Unable to notify the host about Office.js runtime information: TypeError: OSF.OUtil.externalNativeFunctionExists is not a function` (warn) and `Warning: Office.js is loaded outside of Office client` (log). No errors.
+- **Send a test alert** was not clicked, because notifications did not turn on.
+
+### Run B — the owner's everyday Chrome: not done yet
+
+- Opening `dashboard.html` there went straight to Settings → Connection with the backend URL filled in and the **API key box empty**. The dashboard stores its key per browser (as the README says), so this Chrome has never had a key saved for the dashboard, or its site data was cleared.
+- Stopped there, per the rules (only the owner pastes the key).
+
+### Note for the code owner
+
+The message "Notifications were not allowed…" is shown both when the user declines the prompt and when the browser blocks the request without ever asking (as here). If the owner originally saw this same message, the first thing to find out is which browser they were in, and whether it was the dashboard page or the Outlook add-in pane (the pane is an iframe, where browsers do not offer the permission prompt).
+
+### Screenshots
+
+- `06-notifications-not-allowed-builtin-browser.jpg` — Run A result
+- `07-chrome-dashboard-no-key.jpg` — Run B, empty API key box
+
+## 3. "This email" tab — works as expected
+
+Outlook on the web, mailbox `mohammed@granadafunds.com`, 2026-11-28 about 06:05. The pane is not pinned in read mode, so it was opened each time with Apps → Email Tracker.
+
+**Sent email** — Sent Items → `Cowork NEW-GF 22:06` → pane → **This email** showed:
+
+- `Cowork NEW-GF 22:06`
+- `To mohammedk@gmail.com · sent Nov 27, 2026, 10:06 PM`
+- Badge `Opened (medium confidence)` and `1 open`
+- `First opened Nov 27, 2026, 10:10 PM`
+- `Sent from Outlook mobile: send time is estimated.`
+- `2 open(s) from your own devices ignored.`
+- One entry: badge `Human · medium confidence`, `Open · Nov 27, 2026, 10:10 PM`, `Opened in Gmail (Google hides the reader's location)`, `US · Google LLC · 192.178.11.131`
+- A `Deal / tag` box with `Save tag` (disabled while empty), `Delete`, and `Refresh`.
+
+**Received email** — Inbox → a Substack newsletter → pane → **This email** showed, exactly: "This email isn't tracked. Tracking status appears here for emails you sent with tracking on (open one from Sent Items)." plus `Refresh`.
+
+Small things noticed:
+
+- Long lines break in the middle of words in the narrow pane (`estimate` / `d.`, `loc` / `ation`).
+- The pane closes when the folder changes (it is not pinned for reading), so "select a received email" needs the pane reopened.
+- The owner should confirm whether `Cowork NEW-GF 22:06` really was sent from Outlook mobile; the pane says so.
+
+Screenshots: `08-this-email-tab-sent-cowork.jpg`, `09-this-email-tab-received-not-tracked.jpg`.
+
+## 4. Click from another network — not run yet

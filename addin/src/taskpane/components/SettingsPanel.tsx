@@ -15,6 +15,7 @@ import {
 import { putSignature, type Account } from "../../shared/api";
 import { inOutlook, saveSettings, type TrackerSettings } from "../../shared/config";
 import { isComposeMode, senderEmail } from "../../shared/mailbox";
+import { reportPaneError } from "../../shared/report";
 import { MAX_SIGNATURE_CHARS } from "../../shared/signature";
 import { AccountForm, PushSettings, TeamSettings } from "./AccountSettings";
 import SignatureEditor from "./SignatureEditor";
@@ -54,6 +55,7 @@ const SettingsPanel: React.FC<Props> = ({ settings, onSaved, account, accountErr
       }
       setMsg({ ok: true, text: outlook ? `Saved for this mailbox.${sigNote}` : "Saved in this browser only." });
     } catch (e) {
+      reportPaneError("settings.save", e, {}, settings);
       setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
     }
   };

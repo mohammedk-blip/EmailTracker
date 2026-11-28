@@ -7,7 +7,7 @@
  */
 import { registerBatch } from "./api";
 import { ownOrigins, type TrackerSettings } from "./config";
-import { composeItem, getAllRecipients, getBodyHtml, getBodyType, getFromAddress, getSession, getSubject, SESSION_TAG } from "./mailbox";
+import { composeItem, getAllRecipients, getBodyHtml, getBodyType, getFromAddress, getSession, getSubject, mark, SESSION_TAG } from "./mailbox";
 import { removeSignatureBlock } from "./signature";
 import { shouldTrackLinks } from "./trackFlow";
 import { appendPixel, extractLinks, rewriteLinks, stripTrackingPixels } from "./tracking";
@@ -38,6 +38,7 @@ function openCompose(params: { toRecipients: string[]; subject: string; htmlBody
     displayNewMessageFormAsync?: (p: unknown, cb: (r: Office.AsyncResult<void>) => void) => void;
     displayNewMessageForm: (p: unknown) => void;
   };
+  mark(`openCompose: async=${typeof mb.displayNewMessageFormAsync} sync=${typeof mb.displayNewMessageForm}`);
   if (typeof mb.displayNewMessageFormAsync === "function") {
     return new Promise((resolve, reject) =>
       mb.displayNewMessageFormAsync!(params, (r) =>

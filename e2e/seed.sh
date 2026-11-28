@@ -2,7 +2,7 @@
 # Seeds the LOCAL backend (localhost:8787) with sample data for the UI tests.
 B=http://localhost:8787; K=local-owner-key-0000000000000000
 H=(-H "Authorization: Bearer $K" -H "Content-Type: application/json")
-now=$(date +%s%3N); ago(){ echo $(( now - $1 * 1000 )); }
+now=$(python3 -c 'import time; print(int(time.time() * 1000))'); ago(){ echo $(( now - $1 * 1000 )); }
 UA_H="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 UA_G="Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)"
 reg(){ curl -s -X POST $B/messages "${H[@]}" -d "$1"; }

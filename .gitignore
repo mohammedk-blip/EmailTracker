@@ -9,3 +9,5 @@ secrets.local.txt
 e2e/member.key
 e2e/*.png
 backup-*.sql
+# Screenshots of the owner's real mailbox: keep them on the Mac, never in this public repository
+docs/real-outlook-screenshots/

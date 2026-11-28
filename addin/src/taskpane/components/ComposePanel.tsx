@@ -4,6 +4,7 @@ import { listDeals } from "../../shared/api";
 import type { TrackerSettings } from "../../shared/config";
 import { MAX_INDIVIDUAL, openDraft, prepareIndividualCopies, previewIndividual, type IndividualDraft } from "../../shared/individual";
 import { composeItem, getSession, setSession, SESSION_ID, SESSION_LINKS, SESSION_TAG, SESSION_TRACK } from "../../shared/mailbox";
+import { reportPaneError } from "../../shared/report";
 import { applyTracking } from "../../shared/trackFlow";
 import { useCommonStyles } from "./common";
 
@@ -26,7 +27,10 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
   const [skipped, setSkipped] = React.useState<string[]>([]);
   const onSendSupported = Office.context.requirements.isSetSupported("Mailbox", "1.12");
   const sessionSupported = Office.context.requirements.isSetSupported("Mailbox", "1.11");
-  const fail = (e: unknown) => setMsg({ intent: "error", text: e instanceof Error ? e.message : String(e) });
+  const fail = (e: unknown, where: string) => {
+    reportPaneError(`compose.${where}`, e, {}, settings);
+    setMsg({ intent: "error", text: e instanceof Error ? e.message : String(e) });
+  };
 
   React.useEffect(() => {
     const item = composeItem();
@@ -42,7 +46,7 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
       await setSession(composeItem(), key, value);
       setMsg(null);
     } catch (e) {
-      fail(e);
+      fail(e, `session.${key}`);
     }
   };
 
@@ -57,7 +61,7 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
         setMsg({ intent: "success", text: `Pixel added${r.linksTracked ? ` and ${r.linksTracked} links tracked` : ""}.` });
       } else setMsg({ intent: "warning", text: `Not tracked: ${r.reason}.` });
     } catch (e) {
-      fail(e);
+      fail(e, "trackNow");
     } finally {
       setBusy(false);
     }
@@ -73,7 +77,7 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
         setIndividual(p);
       }
     } catch (e) {
-      fail(e);
+      fail(e, "individual.preview");
     }
   };
 
@@ -86,7 +90,7 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
       setIndividual(null);
       setMsg(null);
     } catch (e) {
-      fail(e);
+      fail(e, "individual.prepare");
     } finally {
       setBusy(false);
     }
@@ -101,6 +105,7 @@ const ComposePanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => 
       await openDraft(drafts[i]);
       mark({ opened: true, error: undefined });
     } catch (e) {
+      reportPaneError("compose.individual.openDraft", e, { index: i, of: drafts.length }, settings);
       mark({ error: e instanceof Error ? e.message : String(e) });
     }
   };
