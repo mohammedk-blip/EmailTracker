@@ -30,9 +30,10 @@ const NOTICE = "trackerNotice";
 /**
  * Safety switch: when true, the mobile handlers (iOS/Android) return immediately
  * without touching the email, the signature or the network. Turned on while
- * investigating reports of Outlook mobile crashing.
+ * investigating reports of Outlook mobile crashing. (Re-enabled with step beacons:
+ * each mobile step is reported as it starts, so a crash shows the last step reached.)
  */
-const MOBILE_DISABLED = true;
+const MOBILE_DISABLED = false;
 
 /** Hard limit for the whole on-send handler; after this the email is sent untracked. */
 const ONSEND_BUDGET_MS = 15000;
@@ -93,6 +94,7 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
   if (MOBILE_DISABLED) return event.completed();
   mark("onNewMessageCompose start");
   const s = loadSettings();
+  sendDiagnostics(s, { handler: "onNewMessageCompose", stage: "start", trace, client: clientInfo() });
   let outcome = !s.apiKey ? "no api key" : !s.trackOnMobile ? "mobile tracking is off in Settings" : "started";
   try {
     if (s.apiKey && s.trackOnMobile) {
@@ -121,6 +123,7 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
       }
       const sig = signatureToHtml(s.mobileSignatureHtml || "") + pixelTag(reg.pixelUrl);
       mark(`start body.setSignatureAsync (${sig.length} chars, custom signature ${s.mobileSignatureHtml ? "set" : "EMPTY"})`);
+      sendDiagnostics(s, { handler: "onNewMessageCompose", stage: "before setSignatureAsync", trace, client: clientInfo() });
       await new Promise<void>((resolve, reject) =>
         item.body.setSignatureAsync(sig, { coercionType: Office.CoercionType.Html }, (r) => {
           mark(`setSignatureAsync -> ${r.status}${r.error ? ` (${r.error.name}: ${r.error.message})` : ""}`);
@@ -144,6 +147,7 @@ async function onNewMessageComposeHandler(event: Office.AddinCommands.Event) {
 async function onMessageRecipientsChangedHandler(event: Office.AddinCommands.Event) {
   if (MOBILE_DISABLED) return event.completed();
   mark("onMessageRecipientsChanged start");
+  sendDiagnostics(loadSettings(), { handler: "onMessageRecipientsChanged", stage: "start", trace, client: clientInfo() });
   let outcome = "started";
   try {
     const s = loadSettings();
