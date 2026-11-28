@@ -102,6 +102,14 @@ Use Outlook on the web (https://outlook.office.com) in a **visible** browser win
 To open the pane: open or compose an email, then the **Apps** button (or **…**) above the message →
 **Email Tracker** → **Tracked emails** (reading) or **Tracking** (composing).
 
+### Driving the iPhone from the Mac (worked on 2026-11-28)
+
+With iPhone Mirroring open and the owner's permission (macOS asks for Screen Recording for Claude): take pictures of the mirroring window with
+`screencapture -R<x,y,w,h>` (window position from System Events), and tap or type with `cliclick` run **through the
+"Control your Mac" connector** (`do shell script "/opt/homebrew/bin/cliclick c:X,Y"`), which has Accessibility; `cliclick` from the
+session's own shell does not, and System Events `click at` does not reach the phone. The mobile handlers' reports in `diag`
+(`platform: iOS`) are the evidence; the mirrored screen only confirms what the user would see.
+
 ## What to find out
 
 ### 1. "Send individually" fails after the copies are prepared (most important)
