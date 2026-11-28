@@ -27,6 +27,10 @@
     // "ip_or_ua" | "ip" | "off"
     "SENDER_MATCH": "ip_or_ua",
     "SENDER_FINGERPRINT_DAYS": "30"
+    // Optional custom tracking domain(s) for the URLs inside emails: a JSON map from the
+    // sender's email domain to an origin, "*" = default. Each origin must be a custom domain
+    // of this Worker (the domain's DNS has to be on Cloudflare). Example:
+    // "TRACKING_ORIGINS": "{\"granadafunds.com\":\"https://t.granadafunds.com\",\"*\":\"https://t.elgwailykamal.com\"}"
   }
   // Secrets (set with `npx wrangler secret put <NAME>`): API_KEY, LINK_SIGNING_SECRET
 }
