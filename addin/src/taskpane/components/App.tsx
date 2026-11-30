@@ -10,6 +10,7 @@ import PendingCopies from "./PendingCopies";
 import ReadPanel from "./ReadPanel";
 import SettingsPanel from "./SettingsPanel";
 import TrackedList from "./TrackedList";
+import Welcome from "./Welcome";
 import { Tip } from "./ui";
 import { HEADING_FONT } from "../theme";
 
@@ -145,6 +146,17 @@ const App: React.FC = () => {
           </Tip>
         </TabList>
       </div>
+      {(!settings.apiKey || (account && !settings.welcomed)) && (
+        <Welcome
+          signedIn={!!settings.apiKey}
+          outlook={outlook}
+          onDismiss={() => {
+            const next = { ...settings, welcomed: true };
+            setSettings(next);
+            saveSettings(next).catch(() => undefined);
+          }}
+        />
+      )}
       {outlook && <PendingCopies settings={settings} version={itemKey + pendingKey} />}
       <div className={styles.body}>
         {tab === "email" && outlook && item && compose && (

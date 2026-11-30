@@ -138,16 +138,24 @@ export async function alertFirstClick(env: Env, msg: AlertMessage, ev: { at: num
 
 // ---------------------------------------------------------------- digest
 
+/** An engaged reader counts as gone quiet after this many days without an open or click. */
+export const QUIET_AFTER_DAYS = 2;
+
 export interface Digest {
   since: number;
   until: number;
   sent: number;
   /** Exact totals; the lists below are capped (50 / 50 / 20). */
-  counts: { opened: number; clicked: number; needsFollowUp: number };
+  counts: { opened: number; clicked: number; needsFollowUp: number; quiet: number };
   opened: ShapedMessage[];
   clicked: ShapedMessage[];
   /** Sent 3-14 days ago with no human open or click. */
   needsFollowUp: ShapedMessage[];
+  /**
+   * Read with interest, then silence: sent in the last 14 days, opened by a person at least twice or
+   * clicked, and nothing from them for 2 days. Replies are not detected, so the sender ticks these off.
+   */
+  quiet: ShapedMessage[];
 }
 
 export async function buildDigest(env: Env, userId: string, now: number, hours = 24): Promise<Digest> {
@@ -155,31 +163,41 @@ export async function buildDigest(env: Env, userId: string, now: number, hours =
   const base = `m.user_id = ?1 AND ${VISIBLE}`;
   const OPENED = `${base} AND m.id IN (SELECT message_id FROM opens WHERE classification = 'human' AND opened_at >= ?2)`;
   const CLICKED = `${base} AND m.id IN (SELECT message_id FROM clicks WHERE classification = 'human' AND clicked_at >= ?2)`;
-  const FOLLOW = `${base} AND m.sent_at BETWEEN ?2 AND ?3
+  const FOLLOW = `${base} AND m.follow_up_done_at IS NULL AND m.sent_at BETWEEN ?2 AND ?3
        AND NOT EXISTS (SELECT 1 FROM opens o WHERE o.message_id = m.id AND o.classification = 'human')
        AND NOT EXISTS (SELECT 1 FROM clicks c WHERE c.message_id = m.id AND c.classification = 'human')`;
   const followBinds = [userId, now - 14 * DAY_MS, now - 3 * DAY_MS];
+  const QUIET = `${base} AND m.follow_up_done_at IS NULL AND m.sent_at >= ?2
+       AND ((SELECT COUNT(*) FROM opens o WHERE o.message_id = m.id AND o.classification = 'human') >= 2
+            OR EXISTS (SELECT 1 FROM clicks c WHERE c.message_id = m.id AND c.classification = 'human'))
+       AND NOT EXISTS (SELECT 1 FROM opens o WHERE o.message_id = m.id AND o.classification = 'human' AND o.opened_at > ?3)
+       AND NOT EXISTS (SELECT 1 FROM clicks c WHERE c.message_id = m.id AND c.classification = 'human' AND c.clicked_at > ?3)`;
+  const quietBinds = [userId, now - 14 * DAY_MS, now - QUIET_AFTER_DAYS * DAY_MS];
   const count = async (where: string, binds: unknown[]) =>
     (await env.DB.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE ${where}`).bind(...binds).first<{ n: number }>())?.n ?? 0;
-  const [sent, nOpened, nClicked, nFollow, opened, clicked, needsFollowUp] = await Promise.all([
+  const [sent, nOpened, nClicked, nFollow, nQuiet, opened, clicked, needsFollowUp, quiet] = await Promise.all([
     count(`${base} AND m.sent_at >= ?2`, [userId, since]),
     count(OPENED, [userId, since]),
     count(CLICKED, [userId, since]),
     count(FOLLOW, followBinds),
+    count(QUIET, quietBinds),
     loadMessages(env, OPENED, [userId, since], 50),
     loadMessages(env, CLICKED, [userId, since], 50),
     loadMessages(env, FOLLOW, followBinds, 20),
+    loadMessages(env, QUIET, quietBinds, 20),
   ]);
-  return { since, until: now, sent, counts: { opened: nOpened, clicked: nClicked, needsFollowUp: nFollow }, opened, clicked, needsFollowUp };
+  return { since, until: now, sent, counts: { opened: nOpened, clicked: nClicked, needsFollowUp: nFollow, quiet: nQuiet }, opened, clicked, needsFollowUp, quiet };
 }
 
 export function digestNotice(d: Digest): Notice {
   const line = (m: ShapedMessage) => `• ${m.subject || "(no subject)"} → ${m.recipients.slice(0, 2).join(", ") || "?"}${m.recipients.length > 2 ? ` +${m.recipients.length - 2}` : ""}`;
   const parts = [`${d.sent} sent`, `${d.counts.opened} opened`, `${d.counts.clicked} clicked`];
   if (d.counts.needsFollowUp) parts.push(`${d.counts.needsFollowUp} need follow-up`);
+  if (d.counts.quiet) parts.push(`${d.counts.quiet} read, then quiet`);
   const sections: string[] = [];
   if (d.clicked.length) sections.push(`Clicked:\n${d.clicked.slice(0, 10).map(line).join("\n")}`);
   if (d.opened.length) sections.push(`Opened:\n${d.opened.slice(0, 10).map(line).join("\n")}`);
+  if (d.quiet.length) sections.push(`Read, then quiet for ${QUIET_AFTER_DAYS}+ days:\n${d.quiet.slice(0, 10).map(line).join("\n")}`);
   if (d.needsFollowUp.length) sections.push(`No open after 3+ days:\n${d.needsFollowUp.slice(0, 10).map(line).join("\n")}`);
   return {
     kind: "digest",
@@ -218,7 +236,7 @@ export async function runDigests(env: Env, now = Date.now()): Promise<number> {
     if (!claim.meta.changes) continue;
     const d = await buildDigest(env, user.id, now);
     // Nothing happened and nothing is pending: skip rather than send an empty digest.
-    if (!d.sent && !d.opened.length && !d.clicked.length && !d.needsFollowUp.length) continue;
+    if (!d.sent && !d.opened.length && !d.clicked.length && !d.needsFollowUp.length && !d.quiet.length) continue;
     await notifyUser(env, user, digestNotice(d));
     sentCount++;
   }

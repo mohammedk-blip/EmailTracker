@@ -15,6 +15,7 @@ interface MessageRow {
   tag: string | null;
   group_id: string | null;
   state: string;
+  follow_up_done_at: number | null;
 }
 
 interface EventRow {
@@ -54,6 +55,8 @@ export interface ShapedMessage {
   tag: string | null;
   groupId: string | null;
   state: string;
+  /** The sender ticked this email off the follow-up suggestions. */
+  followUpDone: boolean;
   status: Status;
   /** Best evidence that a person opened it: high | medium | low | none. */
   confidence: EventRow["confidence"];
@@ -110,6 +113,7 @@ function shape(r: MessageRow, o: EventRow[], c: EventRow[]): ShapedMessage {
     tag: r.tag,
     groupId: r.group_id,
     state: r.state,
+    followUpDone: r.follow_up_done_at != null,
     status,
     confidence,
     summary: {
@@ -140,7 +144,7 @@ export async function loadMessages(
   offset = 0,
 ): Promise<ShapedMessage[]> {
   const msgs = await env.DB.prepare(
-    `SELECT m.id, m.subject, m.recipients, m.sender, m.sent_at, m.source, m.ignored_opens, m.tag, m.group_id, m.state
+    `SELECT m.id, m.subject, m.recipients, m.sender, m.sent_at, m.source, m.ignored_opens, m.tag, m.group_id, m.state, m.follow_up_done_at
      FROM messages m WHERE ${where} ORDER BY m.sent_at DESC LIMIT ?${binds.length + 1} OFFSET ?${binds.length + 2}`,
   )
     .bind(...binds, limit, offset)

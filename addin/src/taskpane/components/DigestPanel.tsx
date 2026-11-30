@@ -1,12 +1,26 @@
 import * as React from "react";
 import { Button, MessageBar, MessageBarBody, Spinner, Text, ToggleButton } from "@fluentui/react-components";
-import { getDigest, type TrackedMessage } from "../../shared/api";
+import { getDigest, setFollowUpDone, type TrackedMessage } from "../../shared/api";
+import { reportPaneError } from "../../shared/report";
 import type { TrackerSettings } from "../../shared/config";
 import { MessageList, useCommonStyles, useLoad } from "./common";
 import { Figures, SectionHeading } from "./ui";
 
-function Section({ title, hint, messages, settings, onChanged }: { title: string; hint?: string; messages: TrackedMessage[]; settings: TrackerSettings; onChanged: () => void }) {
+function Section({ title, hint, messages, settings, onChanged, tickable }: { title: string; hint?: string; messages: TrackedMessage[]; settings: TrackerSettings; onChanged: () => void; tickable?: boolean }) {
   const common = useCommonStyles();
+  const [busy, setBusy] = React.useState<string | null>(null);
+  // Replies are not detected, so the sender says when an email no longer needs chasing.
+  const done = async (m: TrackedMessage) => {
+    setBusy(m.id);
+    try {
+      await setFollowUpDone(settings, m.id, true);
+      onChanged();
+    } catch (e) {
+      reportPaneError("digest.followUpDone", e, {}, settings);
+    } finally {
+      setBusy(null);
+    }
+  };
   return (
     <div>
       <SectionHeading>
@@ -17,7 +31,22 @@ function Section({ title, hint, messages, settings, onChanged }: { title: string
           {hint}
         </Text>
       )}
-      {messages.length === 0 ? <Text size={200}>None.</Text> : <MessageList messages={messages} settings={settings} onChanged={onChanged} />}
+      {messages.length === 0 ? <Text size={200}>None.</Text> : (
+        <MessageList
+          messages={messages}
+          settings={settings}
+          onChanged={onChanged}
+          action={
+            tickable
+              ? (m) => (
+                  <Button size="small" disabled={busy === m.id} onClick={() => done(m)}>
+                    Done: stop suggesting this
+                  </Button>
+                )
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 }
@@ -53,17 +82,32 @@ const DigestPanel: React.FC<{ settings: TrackerSettings }> = ({ settings }) => {
             items={[
               { label: "Sent", value: data.sent, tip: "Tracked emails sent in this period." },
               { label: "Read", value: data.counts?.opened ?? data.opened.length, tip: "Emails a person opened in this period. Scanners and your own devices are not counted." },
-              { label: "Follow up", value: data.counts?.needsFollowUp ?? data.needsFollowUp.length, tip: "Emails sent 3 to 14 days ago that nobody has opened or clicked." },
+              {
+                label: "Follow up",
+                value: (data.counts?.needsFollowUp ?? data.needsFollowUp.length) + (data.counts?.quiet ?? data.quiet?.length ?? 0),
+                tip: "Emails worth chasing: read with interest and then quiet for 2 days, plus emails sent 3 to 14 days ago that nobody has opened.",
+              },
             ]}
           />
           <Section title="Clicked a link" messages={data.clicked} settings={settings} onChanged={reload} />
           <Section title="Opened" messages={data.opened} settings={settings} onChanged={reload} />
+          {data.quiet && (
+            <Section
+              title="Read, then quiet"
+              hint="Opened at least twice or clicked, then nothing for 2 days. Sent in the last 14 days. Replies are not detected: open an email and press Done once you have followed up or heard back."
+              messages={data.quiet}
+              settings={settings}
+              onChanged={reload}
+              tickable
+            />
+          )}
           <Section
-            title="Needs follow-up"
-            hint="Sent 3–14 days ago with no human open or click."
+            title="Never opened"
+            hint="Sent 3–14 days ago with no human open or click. Open an email and press Done to stop suggesting it."
             messages={data.needsFollowUp}
             settings={settings}
             onChanged={reload}
+            tickable
           />
         </>
       )}

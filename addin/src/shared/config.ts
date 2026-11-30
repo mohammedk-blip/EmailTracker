@@ -25,6 +25,8 @@ export interface TrackerSettings {
   trackingOrigins?: string[];
   /** Send diagnostic reports from event handlers (default on while the add-in is being tested). */
   diagnostics?: boolean;
+  /** The "getting started" card was dismissed. */
+  welcomed?: boolean;
 }
 
 export const DEFAULT_SETTINGS: TrackerSettings = {

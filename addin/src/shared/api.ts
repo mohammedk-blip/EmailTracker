@@ -67,6 +67,8 @@ export interface TrackedMessage {
   tag?: string | null;
   groupId?: string | null;
   state?: string;
+  /** Ticked off the follow-up suggestions by the sender. */
+  followUpDone?: boolean;
   status: Status;
   confidence?: Confidence;
   summary: {
@@ -141,10 +143,12 @@ export interface Digest {
   until: number;
   sent: number;
   /** Exact totals; the lists are capped. */
-  counts?: { opened: number; clicked: number; needsFollowUp: number };
+  counts?: { opened: number; clicked: number; needsFollowUp: number; quiet?: number };
   opened: TrackedMessage[];
   clicked: TrackedMessage[];
   needsFollowUp: TrackedMessage[];
+  /** Opened twice or more, or clicked, then nothing for two days. Absent on an older tracker. */
+  quiet?: TrackedMessage[];
 }
 
 export class ApiError extends Error {
@@ -189,6 +193,9 @@ export const registerBatch = (
 export const updateMessage = (s: TrackerSettings, id: string, body: Partial<RegisterRequest>) =>
   request<{ ok: true; tracked?: boolean; reason?: string }>(s, `/messages/${encodeURIComponent(id)}`, send("PATCH", body));
 
+/** Tick an email off the follow-up suggestions (or put it back). */
+export const setFollowUpDone = (s: TrackerSettings, id: string, done: boolean) =>
+  request<{ ok: true }>(s, `/messages/${encodeURIComponent(id)}`, send("PATCH", { followUpDone: done }));
 export const deleteMessage = (s: TrackerSettings, id: string) =>
   request<{ ok: true }>(s, `/messages/${encodeURIComponent(id)}`, send("DELETE"));
 
@@ -213,6 +220,14 @@ export const getDigest = (s: TrackerSettings, hours = 24) => request<Digest>(s, 
 export const getMe = (s: TrackerSettings) => request<Account>(s, "/me");
 export const patchMe = (s: TrackerSettings, body: { name?: string; email?: string | null; settings?: Partial<UserSettings> }) =>
   request<Account>(s, "/me", send("PATCH", body));
+/** Admin: each person's totals for a period. Never subjects or recipients. */
+export interface TeamActivity {
+  days: number;
+  since: number;
+  totals: { people: number; active: number; sent: number; opened: number; clicked: number };
+  people: { id: string; name: string; email: string | null; role: string; lastSeen: number | null; sent: number; opened: number; clicked: number; lastSentAt: number | null }[];
+}
+export const getTeamActivity = (s: TrackerSettings, days = 30) => request<TeamActivity>(s, `/team?days=${days}`);
 export const listUsers = (s: TrackerSettings) => request<{ users: TeamUser[] }>(s, "/users");
 export const createUser = (s: TrackerSettings, body: { name: string; email?: string }) =>
   request<{ user: TeamUser; apiKey: string }>(s, "/users", send("POST", body));
