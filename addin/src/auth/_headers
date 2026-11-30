@@ -18,3 +18,8 @@
   X-Frame-Options: DENY
   Content-Security-Policy: frame-ancestors 'none'
   Cache-Control: no-store
+
+# Opened by Outlook as a sign-in window (Office dialog), never inside another site.
+/auth-dialog.html
+  Content-Security-Policy: frame-ancestors 'self' https://*.office.com https://*.office365.com https://*.outlook.com https://*.cloud.microsoft
+  Cache-Control: no-store

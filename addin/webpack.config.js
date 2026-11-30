@@ -33,6 +33,8 @@ module.exports = async (env, options) => {
       launchevent: "./src/launchevent/launchevent.ts",
       // The page Microsoft's sign-in pop-up returns to (dashboard only).
       authRedirect: "./src/auth/redirect.ts",
+      // Fallback sign-in window for Outlook when its built-in sign-in fails.
+      authDialog: "./src/auth/dialog.ts",
       // Approval page for the Claude connector.
       connect: "./src/connect/connect.ts",
     },
@@ -87,6 +89,11 @@ module.exports = async (env, options) => {
         filename: "auth-redirect.html",
         template: "./src/auth/redirect.html",
         chunks: ["authRedirect"],
+      }),
+      new HtmlWebpackPlugin({
+        filename: "auth-dialog.html",
+        template: "./src/auth/dialog.html",
+        chunks: ["polyfill", "authDialog"],
       }),
       new HtmlWebpackPlugin({
         filename: "connect.html",

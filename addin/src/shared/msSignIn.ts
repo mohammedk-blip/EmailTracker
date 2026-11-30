@@ -51,8 +51,53 @@ async function idTokenInOutlook(clientId: string): Promise<string> {
     return (await pca.acquireTokenSilent({ scopes: SCOPES })).idToken;
   } catch {
     // First time, or Outlook wants the person to confirm: Outlook shows its own account prompt.
-    return (await pca.acquireTokenPopup({ scopes: SCOPES })).idToken;
+    try {
+      return (await pca.acquireTokenPopup({ scopes: SCOPES })).idToken;
+    } catch (e) {
+      // The person closed Outlook's prompt: respect that.
+      if ((e as { errorCode?: string } | null)?.errorCode === "user_cancelled") throw e;
+      // Outlook's own sign-in failed on this computer (seen as "ServerError" with no detail):
+      // fall back to a normal Microsoft sign-in in a window opened by Outlook.
+      return idTokenViaDialog(clientId, e);
+    }
   }
+}
+
+/** Opens auth-dialog.html with Office's dialog API and waits for the ID token it sends back. */
+export function idTokenViaDialog(clientId: string, cause?: unknown): Promise<string> {
+  const url = `${window.location.origin}/auth-dialog.html?cid=${encodeURIComponent(clientId)}`;
+  return new Promise((resolve, reject) => {
+    const fail = (why: string) =>
+      reject(new SignInError(`Microsoft sign-in failed: ${why}${cause ? ` (Outlook's own sign-in: ${errorText(cause) || "no detail"})` : ""}. Close the pane, reopen it and try again; if it keeps failing, send a screenshot of this message to your admin.`));
+    try {
+      Office.context.ui.displayDialogAsync(url, { height: 60, width: 30, promptBeforeOpen: false }, (r) => {
+        if (r.status !== Office.AsyncResultStatus.Succeeded) {
+          // 12009: the person blocked the window; 12007: one is already open.
+          return fail(`the sign-in window could not open (${r.error?.code ?? "unknown"})`);
+        }
+        const dialog = r.value;
+        dialog.addEventHandler(Office.EventType.DialogMessageReceived, (arg) => {
+          dialog.close();
+          let msg: { idToken?: string; error?: string } = {};
+          try {
+            msg = JSON.parse((arg as { message?: string }).message ?? "{}");
+          } catch {
+            /* ignore */
+          }
+          if (msg.idToken) resolve(msg.idToken);
+          else fail(msg.error || "no answer from the sign-in window");
+        });
+        dialog.addEventHandler(Office.EventType.DialogEventReceived, (arg) => {
+          // 12006: the person closed the window.
+          const code = (arg as { error?: number }).error;
+          if (code === 12006) reject(new SignInError("Sign-in was cancelled."));
+          else fail(`the sign-in window stopped (${code ?? "unknown"})`);
+        });
+      });
+    } catch (e) {
+      fail(`the sign-in window could not open (${errorText(e) || "not supported here"})`);
+    }
+  });
 }
 
 async function idTokenOnDashboard(clientId: string): Promise<string> {
@@ -75,7 +120,33 @@ function explain(e: unknown): Error {
   if (/linked_to_another_account/.test(body)) return new SignInError("This Microsoft account already belongs to a different Email Tracker account.");
   if (/personal_account/.test(body)) return new SignInError("Personal Microsoft accounts can't be used. Sign in with your work account.");
   if (/microsoft_sign_in_not_set_up/.test(body)) return new SignInError("Sign in with Microsoft isn't set up on this tracker yet.");
-  return e instanceof Error ? (code ? new Error(`Microsoft sign-in failed (${code}).`) : e) : new Error(String(e));
+  const text = errorText(e);
+  if (/AADSTS65001|AADSTS90094|AADSTS90008|consent_required|admin.?(approval|consent)/i.test(text))
+    return new SignInError(
+      "Your organisation needs to approve Email Tracker before you can sign in. Ask your Microsoft 365 admin to grant consent for the \"Email Tracker\" app, then try again.",
+    );
+  // Never show an empty message: say what is known, so a screenshot is enough to diagnose it.
+  return new SignInError(`Microsoft sign-in failed${text ? `: ${text}` : " without saying why"}. Close the pane, reopen it and try again; if it keeps failing, send a screenshot of this message to your admin.`);
+}
+
+/** The useful parts of whatever Microsoft's library threw, as one short line. */
+export function errorText(e: unknown): string {
+  if (e === null || e === undefined) return "";
+  if (typeof e !== "object") return String(e).slice(0, 300);
+  const o = e as Record<string, unknown>;
+  const parts = [o.name, o.errorCode, o.subError, o.message, o.errorMessage, o.status]
+    .filter((v) => (typeof v === "string" && v.trim() && v !== "Error") || typeof v === "number")
+    .map(String);
+  const uniq = parts.filter((v, i) => parts.indexOf(v) === i);
+  if (!uniq.length) {
+    try {
+      const j = JSON.stringify(o);
+      return j && j !== "{}" ? j.slice(0, 300) : "";
+    } catch {
+      return "";
+    }
+  }
+  return uniq.join(" · ").replace(/\s+/g, " ").slice(0, 300);
 }
 
 /**
