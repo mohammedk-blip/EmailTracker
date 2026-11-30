@@ -1,0 +1,26 @@
+# Changes to these paths need the owner's review before they can be merged into main.
+# They control who can sign in, what the Claude connector can do, the live database and
+# settings, and what Outlook installs. Everything else can be approved by any reviewer.
+
+# Sign-in, sessions and accounts
+/backend/src/auth.ts            @mohammedk-blip
+/backend/src/microsoft.ts       @mohammedk-blip
+/addin/src/shared/msSignIn.ts   @mohammedk-blip
+/addin/src/auth/                @mohammedk-blip
+
+# Claude connector (OAuth and tools)
+/backend/src/connector.ts       @mohammedk-blip
+/backend/src/claude.ts          @mohammedk-blip
+/addin/src/connect/             @mohammedk-blip
+
+# Live database, settings and deployment
+/backend/migrations/            @mohammedk-blip
+/backend/wrangler.jsonc         @mohammedk-blip
+/addin/wrangler.jsonc           @mohammedk-blip
+/addin/src/auth/_headers        @mohammedk-blip
+
+# What Outlook installs and what the add-in may do
+/addin/manifest.xml             @mohammedk-blip
+
+# The rules themselves
+/.github/                       @mohammedk-blip

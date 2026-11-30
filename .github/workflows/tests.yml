@@ -1,0 +1,62 @@
+# Runs the automated tests on every pull request and on main. "main" requires this check to pass
+# before a pull request can be merged (repository ruleset "Main Protect").
+# It needs no secrets and never deploys anything.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            addin/package-lock.json
+
+      - name: Backend - install
+        working-directory: backend
+        run: npm ci
+
+      - name: Backend - type check
+        working-directory: backend
+        run: npm run typecheck
+
+      - name: Backend - tests
+        working-directory: backend
+        run: npm test
+
+      - name: Add-in - install
+        working-directory: addin
+        run: npm ci
+
+      - name: Add-in - type check
+        working-directory: addin
+        run: npm run typecheck
+
+      - name: Add-in - tests
+        working-directory: addin
+        run: npm test
+
+      - name: Add-in - build
+        working-directory: addin
+        run: npm run build
