@@ -128,9 +128,9 @@ export function StatusBadge({ m }: { m: TrackedMessage }) {
     case "automated_only":
       return <Pill tone="warn" tip={STATUS_TIPS.automated}>Automated only</Pill>;
     default:
-      // Emails Claude sends through a mail connector carry no tracking image, so "not opened" would be a guess.
-      return m.source === "claude" ? (
-        <Pill tone="outline" tip="No link in this email has been clicked yet. Opens can't be detected for emails Claude sends for you, because mail connectors remove the tracking image.">
+      // An email sent without a tracking image (some Claude sends): "not opened" would be a guess.
+      return m.opensTracked === false ? (
+        <Pill tone="outline" tip="No link in this email has been clicked yet. This email was sent without a tracking image, so opens can't be detected.">
           No clicks yet
         </Pill>
       ) : (
@@ -182,11 +182,16 @@ export function MessageBadges({ m }: { m: TrackedMessage }) {
           {m.tag}
         </Pill>
       )}
-      {m.source === "claude" && (
-        <Pill tone="outline" tip="Claude sent this email for you through the Email Tracker connector. Link clicks are tracked; opens are not, because mail connectors remove the tracking image.">
-          Sent by Claude · clicks only
-        </Pill>
-      )}
+      {m.source === "claude" &&
+        (m.opensTracked === false ? (
+          <Pill tone="outline" tip="Claude sent this email for you through the Email Tracker connector, without a tracking image: link clicks are tracked, opens are not.">
+            Sent by Claude · clicks only
+          </Pill>
+        ) : (
+          <Pill tone="outline" tip="Claude sent this email for you through the Email Tracker connector. Clicks and opens are tracked, unless the mail tool Claude used removed the tracking image.">
+            Sent by Claude
+          </Pill>
+        ))}
       {m.source === "individual" && (
         <Pill tone="outline" tip="Sent with “Send individually”: this copy went to one person only, so its opens and clicks are known to be theirs.">
           Individual

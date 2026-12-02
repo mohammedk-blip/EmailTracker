@@ -111,6 +111,8 @@ interface RegisterBody {
   tag?: string | null;
   /** Tracking ids already present in the body: lets a pre-registered individual copy keep its id. */
   candidateIds?: string[];
+  /** Claude sends only: false when the email goes out without a tracking image. */
+  opensTracked?: boolean;
   /** PATCH only: tick the email off (or back onto) the follow-up suggestions. */
   followUpDone?: boolean;
 }
@@ -210,15 +212,15 @@ async function registerMessage(req: Request, env: Env, user: User, url: URL, now
 
   // Idempotent per user: re-registering the same id updates it. Another user's id is never touched.
   const res = await env.DB.prepare(
-    `INSERT INTO messages (id, user_id, subject, recipients, sender, sent_at, created_at, source, tag, state)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'sent')
+    `INSERT INTO messages (id, user_id, subject, recipients, sender, sent_at, created_at, source, tag, state, opens_tracked)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'sent', ?10)
      ON CONFLICT (id) DO UPDATE SET subject = excluded.subject, recipients = excluded.recipients,
        sender = COALESCE(excluded.sender, messages.sender), sent_at = excluded.sent_at,
        source = CASE WHEN messages.source = 'individual' THEN 'individual' ELSE excluded.source END,
-       tag = COALESCE(excluded.tag, messages.tag), state = 'sent'
+       tag = COALESCE(excluded.tag, messages.tag), state = 'sent', opens_tracked = excluded.opens_tracked
      WHERE messages.user_id = excluded.user_id`,
   )
-    .bind(id, user.id, String(body.subject ?? "").slice(0, 998), JSON.stringify(recipients), sender, sentAt, now, source, tag ?? null)
+    .bind(id, user.id, String(body.subject ?? "").slice(0, 998), JSON.stringify(recipients), sender, sentAt, now, source, tag ?? null, body.opensTracked === false ? 0 : 1)
     .run();
   if (!res.meta.changes) return json({ error: "id_in_use" }, 409);
 
