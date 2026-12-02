@@ -667,6 +667,13 @@ describe("connector wording", () => {
     expect(prepare.description).toMatch(/even when the user did not mention tracking/);
     expect(prepare.description).toMatch(/says not to track/);
   });
+
+  it("no longer claims mail connectors always remove tracking images", () => {
+    const prepare = TOOLS.find((t) => t.name === "prepare_tracked_email")!;
+    expect(prepare.description).not.toMatch(/because mail connectors remove tracking images/);
+    expect(prepare.description).toMatch(/some connectors remove images/);
+    expect(prepare.inputSchema.properties).toHaveProperty("track_opens");
+  });
 });
 
 describe("team activity", () => {
@@ -952,11 +959,13 @@ describe("Claude connector tools", () => {
   it("prepares an email: registers it as sent by Claude and returns the body with tracked links that work", async () => {
     const { run } = await tools();
     const r = await run("prepare_tracked_email", { subject: "Falcon teaser", to: ["ana@client.com"], html_body: BODY, deal: "Project Falcon", from: "me@firm.test" });
-    expect(r).toMatchObject({ tracked: true, links_tracked: 2, opens_tracked: false });
+    expect(r).toMatchObject({ tracked: true, links_tracked: 2, opens_tracked: true });
     expect(r.html_body).not.toContain('href="https://example.com/dataroom');
     expect(r.html_body).toContain(`${BASE}/l/${r.tracking_id}?u=`);
     expect(r.html_body).toContain("mailto:x@y.com");
-    expect(r.html_body).not.toContain("<img");
+    // The same 1x1 image the add-in inserts, tied to this email.
+    expect(r.html_body).toContain(`<img src="${BASE}/o/${r.tracking_id}.gif" width="1" height="1" alt=""`);
+    expect(r.html_body.match(/<img/g)).toHaveLength(1);
     const m = await one(r.tracking_id);
     expect(m).toMatchObject({ source: "claude", subject: "Falcon teaser", recipients: ["ana@client.com"], tag: "Project Falcon", status: "not_opened" });
 
@@ -969,13 +978,35 @@ describe("Claude connector tools", () => {
     expect(click.headers.get("Location")).toBe("https://example.com/dataroom?a=1&b=2");
     expect((await one(r.tracking_id)).status).toBe("clicked");
 
+    // The recipient's mail app loading the image records an open.
+    expect((await call(`/o/${r.tracking_id}.gif`, { headers: RECIPIENT })).status).toBe(200);
     const list = await run("list_tracked_emails", { search: "falcon" });
-    expect(list.emails[0]).toMatchObject({ tracking_id: r.tracking_id, status: "clicked", sent_by: "claude", opens_tracked: false, clicks_by_people: 1 });
+    expect(list.emails[0]).toMatchObject({ tracking_id: r.tracking_id, status: "clicked", sent_by: "claude", opens_tracked: true, clicks_by_people: 1, opens_by_people: 1 });
+    expect((await one(r.tracking_id)).opensTracked).toBe(true);
     const detail = await run("get_email_status", { tracking_id: r.tracking_id });
     expect(detail.clicks[0]).toMatchObject({ who: "person", link: "https://example.com/dataroom?a=1&b=2" });
     expect((await run("deal_summary", {})).deals[0].deal).toBe("Project Falcon");
     expect((await run("deal_summary", { deal: "Project Falcon" })).totals.emails).toBe(1);
     expect((await run("follow_ups", { hours: 24 })).sent).toBe(1);
+  });
+
+  it("leaves the image out when track_opens is false, and says opens are not tracked", async () => {
+    const { run } = await tools();
+    const r = await run("prepare_tracked_email", { subject: "No opens", to: ["ana@client.com"], html_body: BODY, track_opens: false });
+    expect(r).toMatchObject({ tracked: true, links_tracked: 2, opens_tracked: false });
+    expect(r.html_body).not.toContain("<img");
+    expect(r.instruction).toMatch(/opens will not/);
+    expect((await one(r.tracking_id)).opensTracked).toBe(false);
+    expect((await run("list_tracked_emails", { search: "No opens" })).emails[0].opens_tracked).toBe(false);
+    await expect(run("prepare_tracked_email", { subject: "x", to: ["a@b.com"], html_body: "<p>x</p>", track_opens: "yes" })).rejects.toThrow(/track_opens/);
+  });
+
+  it("puts the image before </body> and drops tracking images quoted from earlier mail", async () => {
+    const { run } = await tools();
+    const quoted = `<html><body><p>Thanks!</p><blockquote><img src="${BASE}/o/oldoldoldoldoldoldold1.gif" width="1" height="1" alt=""></blockquote></body></html>`;
+    const r = await run("prepare_tracked_email", { subject: "Re: x", to: ["ana@client.com"], html_body: quoted });
+    expect(r.html_body).not.toContain("oldoldoldoldoldoldold1");
+    expect(r.html_body).toMatch(new RegExp(`/o/${r.tracking_id}\\.gif"[^>]*data-tracker="1"></body></html>$`));
   });
 
   it("respects the never-track list: nothing is stored and Claude is told to send the original", async () => {

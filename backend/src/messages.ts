@@ -16,6 +16,7 @@ interface MessageRow {
   group_id: string | null;
   state: string;
   follow_up_done_at: number | null;
+  opens_tracked: number;
 }
 
 interface EventRow {
@@ -57,6 +58,8 @@ export interface ShapedMessage {
   state: string;
   /** The sender ticked this email off the follow-up suggestions. */
   followUpDone: boolean;
+  /** The email carries a tracking image, so opens can be detected (false for Claude sends without one). */
+  opensTracked: boolean;
   status: Status;
   /** Best evidence that a person opened it: high | medium | low | none. */
   confidence: EventRow["confidence"];
@@ -114,6 +117,7 @@ function shape(r: MessageRow, o: EventRow[], c: EventRow[]): ShapedMessage {
     groupId: r.group_id,
     state: r.state,
     followUpDone: r.follow_up_done_at != null,
+    opensTracked: r.opens_tracked !== 0,
     status,
     confidence,
     summary: {
@@ -144,7 +148,7 @@ export async function loadMessages(
   offset = 0,
 ): Promise<ShapedMessage[]> {
   const msgs = await env.DB.prepare(
-    `SELECT m.id, m.subject, m.recipients, m.sender, m.sent_at, m.source, m.ignored_opens, m.tag, m.group_id, m.state, m.follow_up_done_at
+    `SELECT m.id, m.subject, m.recipients, m.sender, m.sent_at, m.source, m.ignored_opens, m.tag, m.group_id, m.state, m.follow_up_done_at, m.opens_tracked
      FROM messages m WHERE ${where} ORDER BY m.sent_at DESC LIMIT ?${binds.length + 1} OFFSET ?${binds.length + 2}`,
   )
     .bind(...binds, limit, offset)

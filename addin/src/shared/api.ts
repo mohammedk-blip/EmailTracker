@@ -69,6 +69,8 @@ export interface TrackedMessage {
   state?: string;
   /** Ticked off the follow-up suggestions by the sender. */
   followUpDone?: boolean;
+  /** false when the email went out without a tracking image (some Claude sends). */
+  opensTracked?: boolean;
   status: Status;
   confidence?: Confidence;
   summary: {
