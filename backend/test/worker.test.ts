@@ -6,7 +6,7 @@ import { extractLinks, rewriteLinks } from "../src/links";
 import { getUser } from "../src/auth";
 import { classify } from "../src/classify";
 import { messagePoints, scoreRecipients, tierFor } from "../src/engagement";
-import { localDayHour, runDigests } from "../src/notify";
+import { buildDigest, digestNotice, localDayHour, runDigests } from "../src/notify";
 import { neverTrackMatches, sanitizeSettings } from "../src/auth";
 import { resetJwksCache } from "../src/microsoft";
 import { b64u, encryptPayload, http, isPushEndpoint, vapidAuthorization, getVapidKeys } from "../src/webpush";
@@ -573,7 +573,59 @@ describe("digest", () => {
     expect(d.opened.map((m: any) => m.subject)).toEqual(["Fresh"]);
     expect(d.clicked).toEqual([]);
     expect(d.needsFollowUp.map((m: any) => m.subject)).toEqual(["Stale"]);
-    expect(d.counts).toEqual({ opened: 1, clicked: 0, needsFollowUp: 1 });
+    expect(d.counts).toEqual({ opened: 1, clicked: 0, needsFollowUp: 1, quiet: 0 });
+    expect(d.quiet).toEqual([]);
+  });
+
+  it("suggests emails that were read with interest and then went quiet, until ticked off", async () => {
+    const now = Date.now();
+    const DAY = 86_400_000;
+    const msg = (id: string, subject: string, sentAgoDays: number) =>
+      env.DB.prepare("INSERT INTO messages (id, user_id, subject, recipients, sent_at, created_at) VALUES (?1, 'owner', ?2, '[\"q@buyer.com\"]', ?3, ?3)")
+        .bind(id, subject, now - sentAgoDays * DAY)
+        .run();
+    const ev = (table: "opens" | "clicks", id: string, agoDays: number, cls = "human") =>
+      table === "opens"
+        ? env.DB.prepare("INSERT INTO opens (message_id, opened_at, classification) VALUES (?1, ?2, ?3)").bind(id, now - agoDays * DAY, cls).run()
+        : env.DB.prepare("INSERT INTO clicks (message_id, clicked_at, url, classification) VALUES (?1, ?2, 'https://x.test/', ?3)").bind(id, now - agoDays * DAY, cls).run();
+    await msg("quiet000000000000001", "Twice then quiet", 6);
+    await ev("opens", "quiet000000000000001", 5);
+    await ev("opens", "quiet000000000000001", 4);
+    await msg("quiet000000000000002", "Clicked then quiet", 6);
+    await ev("clicks", "quiet000000000000002", 3);
+    await msg("quiet000000000000003", "Opened once", 6); // one open is not enough interest
+    await ev("opens", "quiet000000000000003", 5);
+    await msg("quiet000000000000004", "Still active", 6); // opened again yesterday
+    await ev("opens", "quiet000000000000004", 5);
+    await ev("opens", "quiet000000000000004", 1);
+    await msg("quiet000000000000005", "Scanners only", 6); // automated opens are not interest
+    await ev("opens", "quiet000000000000005", 5, "automated");
+    await ev("opens", "quiet000000000000005", 4, "automated");
+    await msg("quiet000000000000006", "Too old", 20);
+    await ev("opens", "quiet000000000000006", 19);
+    await ev("opens", "quiet000000000000006", 18);
+
+    const subjects = async () => ((await j(await api("/digest"))).quiet as any[]).map((m) => m.subject).sort();
+    expect(await subjects()).toEqual(["Clicked then quiet", "Twice then quiet"]);
+    expect((await j(await api("/digest"))).counts.quiet).toBe(2);
+    expect(digestNotice(await buildDigest(env, "owner", now)).body).toContain("2 read, then quiet");
+
+    // Ticking one off removes it; it can be put back. Another person cannot touch it.
+    const other = await newUser();
+    expect((await api("/messages/quiet000000000000001", "PATCH", { followUpDone: true }, other.key)).status).toBe(404);
+    expect((await api("/messages/quiet000000000000001", "PATCH", { followUpDone: "yes" })).status).toBe(400);
+    expect((await api("/messages/quiet000000000000001", "PATCH", { followUpDone: true })).status).toBe(200);
+    expect(await subjects()).toEqual(["Clicked then quiet"]);
+    expect((await one("quiet000000000000001")).followUpDone).toBe(true);
+    expect((await api("/messages/quiet000000000000001", "PATCH", { followUpDone: false })).status).toBe(200);
+    expect(await subjects()).toEqual(["Clicked then quiet", "Twice then quiet"]);
+
+    // The never-opened list honours the tick as well.
+    await msg("stale00000000000002", "Stale", 5);
+    const unopened = async () => ((await j(await api("/digest"))).needsFollowUp as any[]).map((m) => m.subject).sort();
+    expect(await unopened()).toEqual(["Scanners only", "Stale"]); // scanner opens do not count as read
+    await api("/messages/stale00000000000002", "PATCH", { followUpDone: true });
+    expect(await unopened()).toEqual(["Scanners only"]);
   });
 
   it("answers odd input with 4xx or sensible defaults, not errors", async () => {
@@ -605,6 +657,46 @@ describe("digest", () => {
     expect(spy).toHaveBeenCalledTimes(2);
     const body = JSON.parse(spy.mock.calls[0][1]!.body as string);
     expect(body).toMatchObject({ kind: "digest", body: "1 sent · 0 opened · 0 clicked" });
+  });
+});
+
+describe("connector wording", () => {
+  it("tells Claude to track every email it sends by default", () => {
+    const prepare = TOOLS.find((t) => t.name === "prepare_tracked_email")!;
+    expect(prepare.description).toMatch(/BEFORE sending ANY email/);
+    expect(prepare.description).toMatch(/even when the user did not mention tracking/);
+    expect(prepare.description).toMatch(/says not to track/);
+  });
+});
+
+describe("team activity", () => {
+  it("gives an admin each person's totals and nothing about the emails themselves", async () => {
+    const member = await newUser("Dana", "dana@firm.test");
+    await register({ id: ID, subject: "Secret subject", recipients: ["a@buyer.com"], sentAt: AGO() }, member.key);
+    await open(ID);
+    await register({ id: ID2, subject: "Mine", recipients: ["b@buyer.com"], sentAt: AGO() });
+    await env.DB.prepare(
+      "INSERT INTO messages (id, user_id, subject, recipients, sent_at, created_at) VALUES ('old00000000000000001', ?1, 'Old', '[\"o@buyer.com\"]', ?2, ?2)",
+    )
+      .bind(member.id, Date.now() - 60 * 86_400_000)
+      .run();
+
+    const t = await j(await api("/team?days=30"));
+    expect(t.days).toBe(30);
+    const dana = t.people.find((p: any) => p.id === member.id);
+    expect(dana).toMatchObject({ name: "Dana", email: "dana@firm.test", role: "member", sent: 1, opened: 1, clicked: 0 });
+    expect(t.people.find((p: any) => p.id === "owner")).toMatchObject({ sent: 1, opened: 0, clicked: 0 });
+    expect(t.totals).toMatchObject({ sent: 2, opened: 1, clicked: 0, active: 2 });
+    expect(JSON.stringify(t)).not.toContain("Secret subject");
+    expect(JSON.stringify(t)).not.toContain("buyer.com");
+    // A longer period picks up the older email.
+    expect((await j(await api("/team?days=90"))).people.find((p: any) => p.id === member.id).sent).toBe(2);
+  });
+
+  it("is refused for members", async () => {
+    const member = await newUser();
+    expect((await api("/team", "GET", undefined, member.key)).status).toBe(403);
+    expect((await api("/team", "POST", {})).status).toBe(404);
   });
 });
 

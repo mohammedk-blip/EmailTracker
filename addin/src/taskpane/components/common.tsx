@@ -303,11 +303,14 @@ export function MessageList({
   settings,
   onChanged,
   defaultOpen,
+  action,
 }: {
   messages: TrackedMessage[];
   settings?: TrackerSettings;
   onChanged?: () => void;
   defaultOpen?: string[];
+  /** An extra control shown beside each email (outside the expandable header). */
+  action?: (m: TrackedMessage) => React.ReactNode;
 }) {
   const styles = useCommonStyles();
   if (!messages.length) return null;
@@ -326,6 +329,7 @@ export function MessageList({
             </div>
           </AccordionHeader>
           <AccordionPanel>
+            {action && <div className={styles.row} style={{ marginBottom: 6 }}>{action(m)}</div>}
             <MessageDetails m={m} settings={settings} onChanged={onChanged} />
           </AccordionPanel>
         </AccordionItem>

@@ -1,8 +1,9 @@
 import * as React from "react";
-import { Button, Dropdown, Field, Input, Link, MessageBar, MessageBarBody, Option, Switch, Text, Textarea } from "@fluentui/react-components";
+import { Button, Dropdown, Field, Input, Link, MessageBar, MessageBarBody, Option, Switch, Text, Textarea, ToggleButton } from "@fluentui/react-components";
 import {
   createUser,
   deleteUser,
+  getTeamActivity,
   listPushSubscriptions,
   listUsers,
   patchMe,
@@ -16,7 +17,8 @@ import {
 import { DEFAULT_DASHBOARD_URL, type TrackerSettings } from "../../shared/config";
 import { currentPushEndpoint, disablePush, enablePush, pushSupport } from "../../shared/push";
 import { reportPaneError } from "../../shared/report";
-import { fmt, useCommonStyles, useLoad } from "./common";
+import { fmt, relTime, useCommonStyles, useLoad } from "./common";
+import { Figures, SectionHeading } from "./ui";
 
 type Msg = { ok: boolean; text: string } | null;
 const Note = ({ msg }: { msg: Msg }) =>
@@ -212,6 +214,55 @@ export function PushSettings({ settings, inOutlook }: { settings: TrackerSetting
   );
 }
 
+/** Admin only: how much each person uses the tracker. Totals only; the emails themselves stay private. */
+export function TeamActivityView({ settings }: { settings: TrackerSettings }) {
+  const styles = useCommonStyles();
+  const [days, setDays] = React.useState(30);
+  const { data, error } = useLoad(() => getTeamActivity(settings, days), [settings, days]);
+  const pct = (n: number, of: number) => (of ? ` (${Math.round((n / of) * 100)}%)` : "");
+  return (
+    <div className={styles.col} data-testid="team-activity">
+      <div className={styles.spread}>
+        <SectionHeading tip="Totals per person for the period. You cannot see anyone else's subjects, recipients or emails.">Team activity</SectionHeading>
+        <div className={styles.row}>
+          {[7, 30, 90].map((d) => (
+            <ToggleButton key={d} size="small" checked={days === d} onClick={() => setDays(d)}>
+              {d} days
+            </ToggleButton>
+          ))}
+        </div>
+      </div>
+      {error && <Note msg={{ ok: false, text: error }} />}
+      {data && (
+        <>
+          <Figures
+            items={[
+              { label: "Sent", value: data.totals.sent, tip: `Tracked emails sent by everyone in the last ${data.days} days.` },
+              { label: "Read", value: data.totals.opened, tip: "Of those, emails a person opened. Scanners are not counted." },
+              { label: "Using it", value: `${data.totals.active}/${data.totals.people}`, tip: `People who sent at least one tracked email in the last ${data.days} days, out of everyone with an account.` },
+            ]}
+          />
+          {data.people.map((p) => (
+            <div key={p.id} className={styles.spread} style={{ alignItems: "flex-start" }}>
+              <div style={{ minWidth: 0 }}>
+                <Text weight="semibold" block style={{ overflowWrap: "anywhere" }}>
+                  {p.name || p.email || p.id}
+                </Text>
+                <Text size={200} className={styles.meta} block>
+                  {p.lastSentAt ? `last tracked email ${relTime(p.lastSentAt)}` : "no tracked emails yet"}
+                </Text>
+              </div>
+              <Text size={200} style={{ textAlign: "right" }}>
+                {p.sent} sent · {p.opened} read{pct(p.opened, p.sent)} · {p.clicked} clicked
+              </Text>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Admin only: one API key per person; each person sees only their own emails. */
 export function TeamSettings({ settings, account }: { settings: TrackerSettings; account: Account }) {
   const styles = useCommonStyles();
@@ -235,6 +286,8 @@ export function TeamSettings({ settings, account }: { settings: TrackerSettings;
 
   return (
     <div className={styles.col}>
+      <TeamActivityView settings={settings} />
+      <SectionHeading>People</SectionHeading>
       <Text size={200}>
         Each person sees only the emails they sent. People on your allowed domains join by signing in with Microsoft; you can also add someone with
         a key. Admins can see this list, add and remove people.

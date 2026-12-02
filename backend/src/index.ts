@@ -111,6 +111,8 @@ interface RegisterBody {
   tag?: string | null;
   /** Tracking ids already present in the body: lets a pre-registered individual copy keep its id. */
   candidateIds?: string[];
+  /** PATCH only: tick the email off (or back onto) the follow-up suggestions. */
+  followUpDone?: boolean;
 }
 
 function parseSentAt(v: unknown, now: number): number | null {
@@ -299,6 +301,10 @@ async function updateMessage(req: Request, env: Env, user: User, id: string): Pr
     const t = parseSentAt(body.sentAt, Date.now());
     if (t === null) return json({ error: "invalid_sentAt" }, 400);
     set("sent_at", t);
+  }
+  if (body.followUpDone !== undefined) {
+    if (typeof body.followUpDone !== "boolean") return json({ error: "invalid_followUpDone" }, 400);
+    set("follow_up_done_at", body.followUpDone ? Date.now() : null);
   }
   if (!sets.length) return json({ error: "nothing_to_update" }, 400);
   vals.push(id, user.id);
@@ -542,6 +548,33 @@ export async function purgeOld(env: Env, now = Date.now()): Promise<void> {
   ]);
 }
 
+// ---------------------------------------------------------------- team activity (admin)
+
+interface TeamRow { id: string; name: string; email: string | null; role: string; last_seen: number | null; sent: number; opened: number; clicked: number; last_sent_at: number | null }
+
+async function teamActivity(env: Env, now: number, days: number) {
+  const since = now - days * DAY_MS;
+  const mine = `m.user_id = u.id AND ${VISIBLE} AND m.sent_at >= ?1`;
+  const rows = await env.DB.prepare(
+    `SELECT u.id, u.name, u.email, u.role, u.last_seen,
+            (SELECT COUNT(*) FROM messages m WHERE ${mine}) AS sent,
+            (SELECT COUNT(*) FROM messages m WHERE ${mine}
+               AND EXISTS (SELECT 1 FROM opens o WHERE o.message_id = m.id AND o.classification = 'human')) AS opened,
+            (SELECT COUNT(*) FROM messages m WHERE ${mine}
+               AND EXISTS (SELECT 1 FROM clicks c WHERE c.message_id = m.id AND c.classification = 'human')) AS clicked,
+            (SELECT MAX(m.sent_at) FROM messages m WHERE m.user_id = u.id AND ${VISIBLE}) AS last_sent_at
+     FROM users u ORDER BY sent DESC, u.created_at`,
+  )
+    .bind(since)
+    .all<TeamRow>();
+  const people = (rows.results ?? []).map((r) => ({
+    id: r.id, name: r.name, email: r.email, role: r.role, lastSeen: r.last_seen,
+    sent: r.sent, opened: r.opened, clicked: r.clicked, lastSentAt: r.last_sent_at,
+  }));
+  const sum = (k: "sent" | "opened" | "clicked") => people.reduce((n, p) => n + p[k], 0);
+  return { days, since, totals: { people: people.length, active: people.filter((p) => p.sent > 0).length, sent: sum("sent"), opened: sum("opened"), clicked: sum("clicked") }, people };
+}
+
 // ---------------------------------------------------------------- authenticated API
 
 /** Lets the Claude connector call the same API the add-in uses, as a given user, without HTTP. */
@@ -616,6 +649,13 @@ export async function handleApi(req: Request, env: Env, ctx: ExecutionContext, u
     return json(await buildDigest(env, user.id, now, hours));
   }
 
+  // Admin: how much each person uses the tracker. Totals only, never subjects or recipients.
+  if (root === "team" && seg.length === 1 && m === "GET") {
+    if (user.role !== "admin") return json({ error: "forbidden", detail: "Admin only" }, 403);
+    const days = Math.min(Math.max(Math.floor(num(url.searchParams.get("days"), 30)), 1), 365);
+    return json(await teamActivity(env, now, days));
+  }
+
   if (root === "signatures" && seg.length === 2) return handleSignature(req, env, user, a, now);
   if (root === "push" && seg.length === 2) return handlePush(req, env, user, a, now);
 
@@ -633,7 +673,7 @@ export async function handleApi(req: Request, env: Env, ctx: ExecutionContext, u
   return json({ error: "not_found" }, 404);
 }
 
-const API_ROOTS = new Set(["me", "users", "messages", "deals", "digest", "signatures", "push", "diag"]);
+const API_ROOTS = new Set(["me", "users", "messages", "deals", "digest", "team", "signatures", "push", "diag"]);
 
 const tracker = {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

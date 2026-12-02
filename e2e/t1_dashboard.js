@@ -5,6 +5,7 @@ const fs = require('fs');
   // ---- S1: dashboard as owner
   let { page, errors } = await open(browser, `${A}/dashboard.html`, 'none', { localStorage: { apiUrl: B, apiKey: KEY } }, { viewport: { width: 430, height: 1100 } });
   await page.getByText('Project Falcon teaser - Buyer A').first().waitFor({ timeout: 15000 });
+  const text2 = async (p) => (await p.locator('body').innerText()).replace(/\s+/g, ' ');
   const text = async () => (await page.locator('body').innerText()).replace(/\s+/g, ' ');
   let t = await text();
   check('Emails tab lists the 6 visible emails', ['Buyer A', 'Buyer B', 'Buyer C', 'two people', 'Untagged intro', 'Old email nobody opened'].every((s) => t.includes(s)), t.slice(0, 300));
@@ -45,10 +46,11 @@ const fs = require('fs');
 
   // Digest
   await page.getByRole('tab', { name: 'Digest' }).click();
-  await page.getByText('Needs follow-up').waitFor({ timeout: 8000 });
+  await page.getByText('Never opened').first().waitFor({ timeout: 8000 });
   t = await text();
   check('digest (24h) counts', /5\s*sent\s*3\s*read\s*1\s*follow up/i.test(t) && /Clicked a link \(1\)/.test(t), t.slice(0, 300));
-  check('digest lists stale email under follow-up', t.indexOf('Old email nobody opened') > t.indexOf('Needs follow-up'));
+  check('digest lists stale email under follow-up', t.indexOf('Old email nobody opened') > t.indexOf('Never opened ('));
+  check('digest has the read-then-quiet section', /Read, then quiet \(\d+\)/.test(t), t.slice(0, 300));
   await page.screenshot({ path: 'dash-digest.png', fullPage: true });
 
   // Settings: account
@@ -117,6 +119,35 @@ const fs = require('fs');
   await page.getByText('example.com/dataroom').first().waitFor({ timeout: 15000 });
   t = await page.locator('body').innerText();
   check('notification link opens just that email, expanded', t.includes('Buyer A') && !t.includes('Buyer B') && t.includes('example.com/dataroom'));
+
+  // ---- new: first-run welcome, team activity, ticking a follow-up off
+  ({ page } = await open(browser, `${A}/dashboard.html`, 'none', { localStorage: { apiUrl: B, apiKey: '' } }, { viewport: { width: 430, height: 1100 } }));
+  await page.getByTestId('welcome').waitFor({ timeout: 15000 });
+  t = await text2(page);
+  check('signed out: welcome explains the steps and what is recorded', t.includes('Welcome to Email Tracker') && t.includes('What is recorded') && t.includes('Never the text of the email') && !t.includes('Got it'), t.slice(0, 300));
+  await page.screenshot({ path: 'dash-welcome.png', fullPage: true });
+
+  ({ page } = await open(browser, `${A}/dashboard.html`, 'none', { localStorage: { apiUrl: B, apiKey: KEY } }, { viewport: { width: 430, height: 1100 } }));
+  await page.getByTestId('welcome').waitFor({ timeout: 15000 });
+  check('signed in, first time: "You\'re set up" card with Got it', (await text2(page)).includes("You're set up"));
+  await page.getByRole('button', { name: 'Got it' }).click();
+  await page.waitForTimeout(300);
+  check('Got it removes the card and is remembered', !(await page.getByTestId('welcome').count()) && (await page.evaluate(() => JSON.parse(localStorage.getItem('trackerSettings')).welcomed)) === true);
+
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Team' }).click();
+  await page.getByTestId('team-activity').getByText(/sent ·/).first().waitFor({ timeout: 8000 });
+  t = await page.getByTestId('team-activity').innerText();
+  check('team activity shows totals per person and no subjects or recipients', /Team activity/.test(t) && /\d+ sent · \d+ read/.test(t) && /Using it/i.test(t) && !/buyer|Falcon/i.test(t), t.slice(0, 300));
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: 'dash-team.png', fullPage: true });
+
+  await page.getByRole('tab', { name: 'Digest' }).click();
+  await page.getByText('Old email nobody opened').first().click();
+  await page.getByRole('button', { name: 'Done: stop suggesting this' }).click();
+  await page.getByText('Never opened (0)').waitFor({ timeout: 8000 });
+  check('Done takes an email off the follow-up list', !(await text2(page)).includes('Old email nobody opened'));
+  await api('/messages/' + (await api('/messages?limit=100')).messages.find((m) => m.subject === 'Old email nobody opened').id, 'PATCH', { followUpDone: false });
   await browser.close();
   process.exit(summary() ? 1 : 0);
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });
