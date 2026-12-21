@@ -190,6 +190,41 @@ describe("never-track list", () => {
   });
 });
 
+describe("colleagues only (own domains)", () => {
+  it("does not track an email that goes only to colleagues, and stores nothing", async () => {
+    const res = await register({ id: ID, recipients: ["ana@firm.test", "Ben@Fund.Test"] });
+    expect(res.status).toBe(200);
+    expect(await j(res)).toMatchObject({ tracked: false, reason: "internal", matched: ["ana@firm.test", "Ben@Fund.Test"] });
+    expect((await api(`/messages/${ID}`)).status).toBe(404);
+  });
+
+  it("tracks as usual when anyone outside is on the email, or no recipient is known yet", async () => {
+    expect((await register({ id: ID, recipients: ["ana@firm.test", "buyer@example.com"] })).status).toBe(201);
+    expect((await register({ id: ID2, source: "mobile-compose" })).status).toBe(201);
+    // A look-alike domain is not a colleague.
+    expect((await register({ id: "lookalike0123456789", recipients: ["x@notfirm.test"] })).status).toBe(201);
+  });
+
+  it("drops a mobile draft once its recipients are colleagues only", async () => {
+    await register({ id: ID, source: "mobile-compose" });
+    const res = await j(await api(`/messages/${ID}`, "PATCH", { recipients: ["ana@firm.test"] }));
+    expect(res).toMatchObject({ tracked: false, reason: "internal" });
+    expect((await api(`/messages/${ID}`)).status).toBe(404);
+  });
+
+  it("leaves colleagues out of individual copies", async () => {
+    const b = await j(await api("/messages/batch", "POST", { subject: "s", recipients: ["a@buyer.com", "ana@firm.test"] }));
+    expect(b.items.map((i: any) => i.recipient)).toEqual(["a@buyer.com"]);
+    expect(b.skipped).toEqual(["ana@firm.test"]);
+  });
+
+  it("tracks colleagues for a person who switched it on", async () => {
+    const me = await j(await api("/me", "PATCH", { settings: { trackInternal: true } }));
+    expect(me.settings.trackInternal).toBe(true);
+    expect((await register({ id: ID, recipients: ["ana@firm.test"] })).status).toBe(201);
+  });
+});
+
 describe("opens: confidence and classification", () => {
   it("returns a no-cache 1x1 GIF even for unknown ids", async () => {
     const res = await call("/o/unknownunknownunknown.gif");

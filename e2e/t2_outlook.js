@@ -23,7 +23,7 @@ const pixelIds = (html) => [...html.matchAll(/localhost:8787\/o\/([A-Za-z0-9_-]+
   await page.getByText(/2 tracked copies are saved and waiting/).waitFor({ timeout: 15000 });
   let note = await page.locator('body').innerText();
   check('individual (compose): copies are saved, nothing opens and no Open buttons are offered', (await page.evaluate(() => window.__forms.length)) === 0 && (await page.getByRole('button', { name: 'Open draft' }).count()) === 0 && /click any email in your mail list/.test(note), note.slice(0, 300));
-  check('individual: never-track recipient is skipped and reported', note.includes('Skipped (never-track list): z@regulator.gov'));
+  check('individual: never-track recipient is skipped and reported', note.includes('Skipped (never-track list or colleagues): z@regulator.gov'));
   const PENDING = 'trackerPendingCopies';
   const saved = await page.evaluate((k) => localStorage.getItem(k), PENDING);
   await page.screenshot({ path: 'compose.png', fullPage: true });

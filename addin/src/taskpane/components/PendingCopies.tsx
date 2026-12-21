@@ -80,7 +80,7 @@ const PendingCopies: React.FC<{ settings: TrackerSettings; version: number }> = 
                   {b.items.length} tracked copies are ready. Open each one, check it and send it. When they are all sent, discard the
                   original draft. If no window appears after “Open draft”, the draft is waiting in your Drafts folder.
                 </Text>
-                {b.skipped.length > 0 && <Text size={200}>Skipped (never-track list): {b.skipped.join(", ")}.</Text>}
+                {b.skipped.length > 0 && <Text size={200}>Skipped (never-track list or colleagues): {b.skipped.join(", ")}.</Text>}
                 {b.items.map((it) => {
                   const key = `${b.id}|${it.recipient}`;
                   const err = errors[key];
@@ -132,7 +132,7 @@ const PendingCopies: React.FC<{ settings: TrackerSettings; version: number }> = 
                   {b.items.length} tracked copies are saved and waiting. Outlook can't open new drafts while you are writing an email, so:
                   click any email in your mail list (this draft stays in Drafts), open Email Tracker there, and use the Open buttons.
                 </Text>
-                {b.skipped.length > 0 && <Text size={200}>Skipped (never-track list): {b.skipped.join(", ")}.</Text>}
+                {b.skipped.length > 0 && <Text size={200}>Skipped (never-track list or colleagues): {b.skipped.join(", ")}.</Text>}
                 <div className={styles.row}>
                   <Button size="small" disabled={busy} onClick={() => remove(b)}>
                     Remove copies

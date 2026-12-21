@@ -81,8 +81,9 @@ export async function applyTracking(s: TrackerSettings, source: "onsend" | "manu
   });
 
   if (reg.tracked === false) {
-    // Never-track recipient: make sure no pixel of ours stays in the email.
+    // Never-track recipient, or colleagues only: make sure no pixel of ours stays in the email.
     if (html !== rawHtml) await setBodyHtml(item, html);
+    if (reg.reason === "internal") return { tracked: false, reason: "it goes only to colleagues (change this in Settings)" };
     return { tracked: false, reason: `${(reg.matched ?? []).join(", ") || "a recipient"} is on your never-track list` };
   }
 

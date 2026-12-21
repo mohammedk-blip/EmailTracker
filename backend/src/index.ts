@@ -1,4 +1,4 @@
-import { authenticate, handleMe, handleSignOut, handleUsers, neverTrackMatches, type User } from "./auth";
+import { authenticate, handleMe, handleSignOut, handleUsers, internalRecipients, neverTrackMatches, type User } from "./auth";
 import { handleAuthConfig, handleMicrosoftSignIn } from "./microsoft";
 import type { ApiCall } from "./claude";
 import { connectorApproval, connectorAuthorize, connectorProvider, listConnectors, makeMcpHandler, revokeAllConnectors, revokeConnector } from "./connector";
@@ -166,6 +166,22 @@ async function deleteMessage(env: Env, userId: string, id: string): Promise<bool
   return true;
 }
 
+/** Domains whose people are colleagues: INTERNAL_DOMAINS, or the sign-in domains when that is unset. */
+function internalDomains(env: Env): string[] {
+  const raw = env.INTERNAL_DOMAINS ?? env.ALLOWED_DOMAINS ?? "";
+  if (raw.trim().toLowerCase() === "none") return [];
+  return raw
+    .split(",")
+    .map((d) => d.trim().toLowerCase().replace(/^@/, ""))
+    .filter(Boolean);
+}
+
+/** True when the email goes to colleagues only and this person has not asked to track those. */
+function colleaguesOnly(env: Env, user: User, recipients: string[]): boolean {
+  if (user.settings.trackInternal || !recipients.length) return false;
+  return internalRecipients(internalDomains(env), recipients).length === recipients.length;
+}
+
 const mcpHandler = makeMcpHandler((env, ctx, user, origin) => apiFor(env, ctx, user, origin));
 
 // ---------------------------------------------------------------- messages
@@ -188,6 +204,11 @@ async function registerMessage(req: Request, env: Env, user: User, url: URL, now
   if (blocked.length) {
     await deleteMessage(env, user.id, id);
     return json({ tracked: false, reason: "never_track", matched: blocked, signature: sender ? await getSignature(env, user.id, sender) : null });
+  }
+  // Colleagues only: same handling. An email that also goes to someone outside is tracked as usual.
+  if (colleaguesOnly(env, user, recipients)) {
+    await deleteMessage(env, user.id, id);
+    return json({ tracked: false, reason: "internal", matched: recipients, signature: sender ? await getSignature(env, user.id, sender) : null });
   }
 
   // An individual copy created by /messages/batch already carries its pixel: keep that id.
@@ -248,7 +269,10 @@ async function registerBatch(req: Request, env: Env, user: User, url: URL, now: 
   if (!all || !all.length) return json({ error: "invalid_recipients" }, 400);
   const recipients = [...new Map(all.map((r) => [r.toLowerCase(), r])).values()];
   if (recipients.length > MAX_BATCH) return json({ error: "too_many_recipients", max: MAX_BATCH }, 400);
-  const skipped = neverTrackMatches(user.settings.neverTrack, recipients);
+  // Each copy goes to one person, so a colleague's copy would be a colleagues-only email: skip those too.
+  const skipped = [
+    ...new Set([...neverTrackMatches(user.settings.neverTrack, recipients), ...recipients.filter((r) => colleaguesOnly(env, user, [r]))]),
+  ];
   const skipSet = new Set(skipped.map((s) => s.toLowerCase()));
   const tag = cleanTag(body.tag) ?? null;
   const sender = typeof body.sender === "string" ? body.sender.slice(0, 320) : null;
@@ -292,6 +316,11 @@ async function updateMessage(req: Request, env: Env, user: User, id: string): Pr
       // A never-track recipient was added to a tracked draft: drop it; the client removes the pixel.
       await deleteMessage(env, user.id, id);
       return json({ ok: true, tracked: false, reason: "never_track", matched: blocked });
+    }
+    if (colleaguesOnly(env, user, r)) {
+      // The recipients are now colleagues only: same handling; tracking restarts if someone outside is added.
+      await deleteMessage(env, user.id, id);
+      return json({ ok: true, tracked: false, reason: "internal", matched: r });
     }
     set("recipients", JSON.stringify(r));
   }

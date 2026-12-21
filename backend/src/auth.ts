@@ -3,6 +3,8 @@ import { DAY_MS, EMAIL_RE, HOUR_MS, json, randomHex, readJson, sha256Hex, timing
 export interface UserSettings {
   /** Email addresses or domains that must never be tracked (e.g. "counsel@lawfirm.com", "regulator.gov"). */
   neverTrack: string[];
+  /** Also track emails that go only to colleagues (addresses on the organisation's own domains). Off by default. */
+  trackInternal: boolean;
   alertOnOpen: boolean;
   alertOnClick: boolean;
   /** Optional https webhook that receives alerts and digests as JSON ({ text, title, ... }). */
@@ -16,6 +18,7 @@ export interface UserSettings {
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   neverTrack: [],
+  trackInternal: false,
   alertOnOpen: true,
   alertOnClick: true,
   webhookUrl: "",
@@ -74,6 +77,7 @@ export function sanitizeSettings(s: Partial<UserSettings>): UserSettings {
           .filter((x) => x.length > 2 && x.length <= 320 && /^[^\s,;]+\.[^\s,;]+$/.test(x)),
       ),
     ].slice(0, 500),
+    trackInternal: typeof s.trackInternal === "boolean" ? s.trackInternal : d.trackInternal,
     alertOnOpen: typeof s.alertOnOpen === "boolean" ? s.alertOnOpen : d.alertOnOpen,
     alertOnClick: typeof s.alertOnClick === "boolean" ? s.alertOnClick : d.alertOnClick,
     webhookUrl: /^https:\/\/[^\s]{4,2000}$/.test(hook) ? hook : "",
@@ -81,6 +85,18 @@ export function sanitizeSettings(s: Partial<UserSettings>): UserSettings {
     digestHour: Number.isInteger(s.digestHour) && s.digestHour! >= 0 && s.digestHour! <= 23 ? s.digestHour! : d.digestHour,
     timezone: typeof s.timezone === "string" && isTimeZone(s.timezone) ? s.timezone : d.timezone,
   };
+}
+
+/**
+ * Recipients on the organisation's own domains (colleagues). An email that goes only to colleagues
+ * is not tracked unless the sender switched "track colleagues" on; a domain also matches its subdomains.
+ */
+export function internalRecipients(domains: string[], recipients: string[]): string[] {
+  if (!domains.length) return [];
+  return recipients.filter((r) => {
+    const domain = r.trim().toLowerCase().split("@")[1] ?? "";
+    return domains.some((d) => domain === d || domain.endsWith("." + d));
+  });
 }
 
 /** Entries are full addresses or domains; a domain also matches its subdomains. */

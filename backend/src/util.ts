@@ -24,6 +24,11 @@ export interface Env {
   MS_CLIENT_ID?: string;
   /** Comma-separated email domains whose people may sign in with Microsoft, e.g. "firm.com,fund.com". */
   ALLOWED_DOMAINS?: string;
+  /**
+   * Optional comma-separated email domains that count as "colleagues" (emails only to them are not
+   * tracked by default). Unset = ALLOWED_DOMAINS. Set to "none" to switch the rule off.
+   */
+  INTERNAL_DOMAINS?: string;
   /** Optional comma-separated Microsoft tenant ids; when set, only these organisations may sign in. */
   MS_ALLOWED_TENANTS?: string;
   /** Claude connector: the exact URL people paste into Claude, e.g. "https://tracker.example.com/mcp". Unset = connector off. */

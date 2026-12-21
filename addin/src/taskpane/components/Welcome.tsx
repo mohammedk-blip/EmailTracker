@@ -51,7 +51,7 @@ const Welcome: React.FC<{ signedIn: boolean; outlook: boolean; onDismiss?: () =>
             <Text size={200}>Error reports from this add-in, without subjects or recipients, kept 7 days. You can switch them off in Settings.</Text>
           </li>
           <li>
-            <Text size={200}>People or domains on your never-track list (Settings) are never tracked.</Text>
+            <Text size={200}>Emails that go only to colleagues are not tracked, and neither are people or domains on your never-track list (Settings).</Text>
           </li>
         </ul>
         {signedIn && onDismiss && (

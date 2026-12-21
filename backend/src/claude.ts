@@ -37,7 +37,7 @@ export const TOOLS: Tool[] = [
       "It records the email in the user's Email Tracker and returns `html_body` with every link swapped for a tracked link. " +
       "Send exactly the returned `html_body` (as HTML) instead of your original body. Link clicks will then show up in Email Tracker. " +
       "Opens cannot be detected for emails sent this way, because mail connectors remove tracking images: say so if the user asks about opens. " +
-      "If the result has `tracked: false`, a recipient is on the user's never-track list: send your ORIGINAL body unchanged and tell the user it was not tracked. " +
+      "If the result has `tracked: false`, the email is not tracked (a recipient is on the user's never-track list, or it goes only to the user's own colleagues): send your ORIGINAL body unchanged and tell the user it was not tracked and why. " +
       "If the email ends up not being sent, call cancel_tracked_email with the returned tracking_id.",
     inputSchema: {
       type: "object",
@@ -170,7 +170,10 @@ export async function callTool(env: Env, user: User, origin: string, api: ApiCal
     if (r.data.tracked === false) {
       return text({
         tracked: false,
-        reason: "A recipient is on the user's never-track list.",
+        reason:
+          r.data.reason === "internal"
+            ? "This email goes only to the user's own colleagues, which Email Tracker does not track by default."
+            : "A recipient is on the user's never-track list.",
         matched_recipients: r.data.matched,
         instruction: "Send your original body unchanged and tell the user this email is not tracked.",
       });

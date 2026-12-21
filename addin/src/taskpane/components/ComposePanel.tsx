@@ -94,7 +94,7 @@ const ComposePanel: React.FC<{ settings: TrackerSettings; onPrepared?: () => voi
       setMsg(
         r.items.length
           ? { intent: "success", text: `${r.items.length} copies prepared. See “Individual copies” at the top of this pane for the next step.` }
-          : { intent: "warning", text: `Nothing prepared: every recipient is on the never-track list (${r.skipped.join(", ")}).` },
+          : { intent: "warning", text: `Nothing prepared: every recipient is a colleague or on the never-track list (${r.skipped.join(", ")}).` },
       );
     } catch (e) {
       fail(e, "individual.prepare");

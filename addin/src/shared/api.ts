@@ -19,7 +19,7 @@ export interface RegisterRequest {
 }
 
 export interface RegisterResponse {
-  /** false when a recipient is on the never-track list: no pixel must be inserted. */
+  /** false when a recipient is on the never-track list, or the email goes to colleagues only: no pixel must be inserted. */
   tracked?: boolean;
   reason?: string;
   matched?: string[];
@@ -88,6 +88,8 @@ export interface TrackedMessage {
 
 export interface UserSettings {
   neverTrack: string[];
+  /** Also track emails that go only to colleagues. Off by default. */
+  trackInternal?: boolean;
   alertOnOpen: boolean;
   alertOnClick: boolean;
   webhookUrl: string;

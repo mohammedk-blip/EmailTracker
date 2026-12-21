@@ -66,7 +66,7 @@ All `/…` API routes below need `Authorization: Bearer <key>`. The `API_KEY` se
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/messages` | Register a sent email: `{ id?, subject, recipients[], sender?, sentAt?, source?, links?[], tag?, candidateIds?[] }`. Returns `{ tracked, id, pixelUrl, trackedLinks, signature, origins }`. Same `id` again updates it. If a recipient is on the never-track list it returns `{ tracked: false }` and stores nothing. |
+| `POST` | `/messages` | Register a sent email: `{ id?, subject, recipients[], sender?, sentAt?, source?, links?[], tag?, candidateIds?[] }`. Returns `{ tracked, id, pixelUrl, trackedLinks, signature, origins }`. Same `id` again updates it. If a recipient is on the never-track list, or every recipient is a colleague (see "Colleagues are not tracked"), it returns `{ tracked: false, reason }` and stores nothing. |
 | `POST` | `/messages/batch` | "Send individually": pre-registers one hidden draft per recipient (max 50) and returns a pixel and tracked links for each. |
 | `GET` | `/messages?limit=&offset=&sender=&tag=&ids=` | Emails with opens, clicks, `status` and `confidence`. |
 | `GET` `PATCH` `DELETE` | `/messages/:id` | One email; update `subject`, `recipients`, `sender`, `tag`, `sentAt`; delete it with its events. |
@@ -255,13 +255,23 @@ Open any tracked email you sent (for example in Sent Items) and open the pane: t
 ### Accounts (per-user keys)
 The `API_KEY` secret is the owner/admin. Under **Settings → Team** the admin adds people; each gets a personal key (shown once) to paste into their own add-in or dashboard. Each account has its own emails, deals, signatures, never-track list, alert settings and "own devices" list. Removing a person deletes their data. To change the owner key, run `wrangler secret put API_KEY`.
 
+### Colleagues are not tracked
+An email that goes **only** to colleagues gets no pixel and no tracked links, and nothing is stored. A colleague is anyone on the domains in `ALLOWED_DOMAINS` (or in `INTERNAL_DOMAINS`, if that variable is set; set it to `none` to switch the rule off). An email that also goes to someone outside is tracked as usual, and **Send individually** leaves colleagues out. Each person can switch this off for themselves under **Settings → Never-track list, alerts and digest → Also track emails that go only to colleagues**.
+
 ### Custom tracking domain (optional)
-By default pixel and link URLs use the Worker's `workers.dev` address. To use your own domain:
+By default pixel and link URLs use the Worker's `workers.dev` address, which contains the name of the Cloudflare account it runs on: a reader who hovers over a tracked link sees that name. To use your own domain:
 
 1. The domain's DNS must be on Cloudflare. Add a custom domain for the Worker, e.g. `t.example.com` (Workers & Pages → outlook-tracker → Settings → Domains & Routes).
 2. Set the `TRACKING_ORIGINS` variable in `backend/wrangler.jsonc` to a JSON map from sender domain to origin, with `*` as the default, e.g. `{"granadafunds.com":"https://t.granadafunds.com","*":"https://t.elgwailykamal.com"}`, and redeploy.
 
 The API can stay on `workers.dev`; only the URLs inside emails change. Old emails keep working on the old address.
+
+If the company domains' DNS is not on Cloudflare (2026-12-21: both are at GoDaddy), there are two ways without moving them:
+
+* **A separate neutral domain.** Register or add one domain in the Cloudflare account, add it as a custom domain of the Worker, and set `TRACKING_ORIGINS` to `{"*":"https://<that domain>"}`. Links then show that domain for every sender.
+* **A subdomain of each company domain** (links match the sender's own domain, which readers and spam filters trust most). This still needs one domain on Cloudflare as the base. In that domain turn on **SSL/TLS → Custom Hostnames** (Cloudflare for SaaS), add `link.<company domain>` as a custom hostname for each company, add a Worker route `*/*` for that zone, and at the company's DNS provider add the `CNAME` (and the verification `TXT`) records Cloudflare shows. Not yet tried on this deployment: check one tracked link end to end before setting `TRACKING_ORIGINS`.
+
+Check before switching on: `curl -i https://<new origin>/health` must answer from the tracker. If `TRACKING_ORIGINS` names an origin that does not reach the Worker, every new tracked link breaks.
 
 ## 5. Limits, accuracy and privacy
 

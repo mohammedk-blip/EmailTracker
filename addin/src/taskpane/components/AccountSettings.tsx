@@ -76,6 +76,11 @@ export function AccountForm({ settings, account, onSaved }: { settings: TrackerS
       >
         <Textarea value={never} onChange={(_, d) => setNever(d.value)} rows={3} />
       </Field>
+      <Switch
+        checked={!!a.trackInternal}
+        onChange={(_, d) => setA({ ...a, trackInternal: d.checked })}
+        label="Also track emails that go only to colleagues"
+      />
       <Switch checked={a.alertOnOpen} onChange={(_, d) => setA({ ...a, alertOnOpen: d.checked })} label="Alert me the first time an email is opened by a person" />
       <Switch checked={a.alertOnClick} onChange={(_, d) => setA({ ...a, alertOnClick: d.checked })} label="Alert me the first time a link is clicked" />
       <Switch checked={a.digestEnabled} onChange={(_, d) => setA({ ...a, digestEnabled: d.checked })} label="Send me a daily digest" />
