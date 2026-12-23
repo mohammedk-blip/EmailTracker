@@ -60,7 +60,9 @@ const isAutomated: Rule[] = [
   { reason: "security_scanner:forcepoint", test: org(/forcepoint|websense/i) },
   // Microsoft Defender for Office 365 / Safe Links detonate from Microsoft-owned address space.
   { reason: "security_scanner:microsoft_defender", test: org(/microsoft/i) },
-  { reason: "security_scanner:microsoft_defender", test: ua(/Microsoft Office Protocol Discovery|ms-office; MSOffice 16|BingPreview/i) },
+  { reason: "security_scanner:microsoft_defender", test: ua(/Microsoft Office Protocol Discovery|BingPreview/i) },
+  // Not listed on purpose: "ms-office; MSOffice 16" is how Outlook for Windows itself fetches images,
+  // so it is a reader, not a scanner. Defender is caught by its Microsoft network above.
   // Gmail scanning on delivery comes from Google's network with an ordinary browser user agent
   // (seen in testing 5 s after send). The image-proxy user agent is handled separately.
   { reason: "google_network", test: (fp) => org(/\bgoogle\b/i)(fp) && !isProviderProxy.some((r) => r.test(fp)) },

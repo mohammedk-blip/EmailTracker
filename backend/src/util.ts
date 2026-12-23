@@ -134,7 +134,8 @@ export function country(req: Request): string | null {
 export function trackingOrigin(env: Env, requestOrigin: string, sender?: string | null): string {
   const map = parseOrigins(env);
   const domain = (sender ?? "").split("@")[1]?.toLowerCase();
-  return (domain && map[domain]) || map["*"] || requestOrigin;
+  // Own properties only: a sender at "constructor" must not pick up Object.prototype members.
+  return (domain && Object.prototype.hasOwnProperty.call(map, domain) && map[domain]) || map["*"] || requestOrigin;
 }
 
 /** Every origin this deployment may have used in pixel URLs (so clients can recognise their own pixels). */
@@ -148,10 +149,13 @@ function parseOrigins(env: Env): Record<string, string> {
     const raw = JSON.parse(env.TRACKING_ORIGINS) as Record<string, unknown>;
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(raw)) {
-      if (typeof v === "string" && /^https:\/\/[^/]+$/.test(v)) out[k.toLowerCase()] = v;
+      const origin = typeof v === "string" ? v.trim().replace(/\/+$/, "") : "";
+      if (/^https:\/\/[A-Za-z0-9.-]+$/.test(origin)) out[k.trim().toLowerCase()] = origin;
+      else console.error(`TRACKING_ORIGINS: ignored the address for "${k}": it must look like https://link.example.com`);
     }
     return out;
   } catch {
+    console.error("TRACKING_ORIGINS is not valid JSON: every email uses the default address");
     return {};
   }
 }

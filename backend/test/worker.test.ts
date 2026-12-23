@@ -18,6 +18,7 @@ const SENDER = { "CF-Connecting-IP": "203.0.113.10", "User-Agent": "SenderBrowse
 const RECIPIENT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 const RECIPIENT = { "CF-Connecting-IP": "198.51.100.7", "User-Agent": RECIPIENT_UA };
 const GMAIL_PROXY = { "CF-Connecting-IP": "66.249.1.1", "User-Agent": "Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)" };
+const OUTLOOK_WINDOWS = "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 10.0; Win64; x64; Trident/7.0; Microsoft Outlook 16.0.9126; ms-office; MSOffice 16)";
 const APPLE = { "CF-Connecting-IP": "17.1.2.3", "User-Agent": "Mozilla/5.0" };
 
 type Init = RequestInit & { cf?: Record<string, unknown> };
@@ -160,6 +161,35 @@ describe("POST /messages", () => {
     expect((await send(ID2, "mo@other.test")).pixelUrl).toBe(`https://t.default.test/o/${ID2}.gif`);
     expect(g.origins.sort()).toEqual([BASE, "https://t.default.test", "https://t.granada.test"].sort());
   });
+
+  it("custom tracking domain: falls back to the account's address, follows a From switch, and serves clicks there", async () => {
+    const e = { ...env, TRACKING_ORIGINS: JSON.stringify({ "granada.test": "https://t.granada.test/", "firm.test": "https://t.firm.test" }) };
+    const send = (path: string, method: string, body: unknown) => call(path, { method, headers: auth(), body: JSON.stringify(body) }, e);
+    await api("/me", "PATCH", { email: "mo@firm.test" });
+    const r = await j(await send("/messages", "POST", { id: ID, sentAt: AGO(), links: ["https://x.test/a"] })); // no sender given
+    expect(r.pixelUrl).toBe(`https://t.firm.test/o/${ID}.gif`);
+    expect((await one(ID)).sender).toBeNull();
+
+    const switched = await j(await send(`/messages/${ID}`, "PATCH", { sender: "mo@granada.test" }));
+    expect(switched.pixelUrl).toBe(`https://t.granada.test/o/${ID}.gif`);
+    expect((await j(await send(`/messages/${ID}`, "PATCH", { subject: "x" }))).pixelUrl).toBeUndefined();
+
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(new Request(r.trackedLinks["https://x.test/a"], { headers: RECIPIENT, redirect: "manual" }) as never, e, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(res.headers.get("Location")).toBe("https://x.test/a");
+    expect((await one(ID)).clicks).toHaveLength(1);
+  });
+
+  it("reports a broken TRACKING_ORIGINS instead of failing silently", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    for (const bad of ["{oops", '{"*":"http://t.default.test"}', '{"*":"https://t.default.test/path"}']) {
+      log.mockClear();
+      const r = await j(await call("/messages", { method: "POST", headers: auth(), body: JSON.stringify({ id: ID }) }, { ...env, TRACKING_ORIGINS: bad }));
+      expect(r.pixelUrl).toBe(`${BASE}/o/${ID}.gif`);
+      expect(log.mock.calls.flat().join()).toContain("TRACKING_ORIGINS");
+    }
+  });
 });
 
 describe("never-track list", () => {
@@ -279,6 +309,9 @@ describe("opens: confidence and classification", () => {
     expect(c({ asOrg: "Mimecast Ltd" })).toEqual({ classification: "automated", confidence: "none", reason: "security_scanner:mimecast" });
     expect(c({ asOrg: "Proofpoint, Inc." }).reason).toBe("security_scanner:proofpoint");
     expect(c({ asOrg: "Microsoft Corporation" }).reason).toBe("security_scanner:microsoft_defender");
+    // Outlook for Windows showing the email is a reader; the same user agent from Microsoft's network is a scanner.
+    expect(c({ userAgent: OUTLOOK_WINDOWS, asOrg: "AT&T" })).toEqual({ classification: "human", confidence: "high", reason: null });
+    expect(c({ userAgent: OUTLOOK_WINDOWS, asOrg: "Microsoft Corporation" }).reason).toBe("security_scanner:microsoft_defender");
     expect(c({ userAgent: "python-requests/2.31" }).reason).toBe("bot_user_agent");
     expect(c({ asOrg: "Apple Inc." })).toMatchObject({ classification: "uncertain", confidence: "low" });
     expect(c({ userAgent: "YahooMailProxy; https://help.yahoo.com/" })).toMatchObject({ classification: "human", confidence: "medium" });
@@ -288,6 +321,17 @@ describe("opens: confidence and classification", () => {
 });
 
 describe("clicks", () => {
+  it("answers HEAD like GET without logging, and does not count Office's own link check", async () => {
+    const r = await j(await register({ id: ID, sentAt: AGO(), links: ["https://example.com/a"] }));
+    const t = new URL(r.trackedLinks["https://example.com/a"]);
+    const head = await call(t.pathname + t.search, { method: "HEAD", headers: RECIPIENT, redirect: "manual" });
+    expect(head.status).toBe(302);
+    expect(head.headers.get("Location")).toBe("https://example.com/a");
+    expect((await one(ID)).clicks).toHaveLength(0);
+    await call(t.pathname + t.search, { headers: { ...RECIPIENT, "User-Agent": OUTLOOK_WINDOWS }, redirect: "manual" });
+    expect((await one(ID)).clicks[0]).toMatchObject({ classification: "automated", reason: "office_link_check" });
+  });
+
   it("logs the click and redirects to a signed URL", async () => {
     const reg = await j(await register({ id: ID, sentAt: AGO(), links: ["https://example.com/a?b=c"] }));
     const tracked = new URL(reg.trackedLinks["https://example.com/a?b=c"]);

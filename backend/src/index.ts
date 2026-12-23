@@ -222,7 +222,7 @@ async function registerMessage(req: Request, env: Env, user: User, url: URL, now
     .run();
   if (!res.meta.changes) return json({ error: "id_in_use" }, 409);
 
-  const origin = trackingOrigin(env, url.origin, sender);
+  const origin = trackingOrigin(env, url.origin, sender || user.email);
   return json(
     {
       id,
@@ -254,7 +254,7 @@ async function registerBatch(req: Request, env: Env, user: User, url: URL, now: 
   const sender = typeof body.sender === "string" ? body.sender.slice(0, 320) : null;
   const subject = String(body.subject ?? "").slice(0, 998);
   const links = cleanLinks(body.links);
-  const origin = trackingOrigin(env, url.origin, sender);
+  const origin = trackingOrigin(env, url.origin, sender || user.email);
   const groupId = `g_${randomHex(8)}`;
 
   const items: { recipient: string; id: string; pixelUrl: string; trackedLinks: Record<string, string> }[] = [];
@@ -274,7 +274,7 @@ async function registerBatch(req: Request, env: Env, user: User, url: URL, now: 
   return json({ groupId, items, skipped, origins: allTrackingOrigins(env, url.origin) }, 201);
 }
 
-async function updateMessage(req: Request, env: Env, user: User, id: string): Promise<Response> {
+async function updateMessage(req: Request, env: Env, user: User, id: string, url: URL): Promise<Response> {
   const body = await readJson<RegisterBody>(req);
   if (!body) return json({ error: "invalid_json" }, 400);
   const sets: string[] = [];
@@ -314,7 +314,9 @@ async function updateMessage(req: Request, env: Env, user: User, id: string): Pr
     .bind(...vals)
     .run();
   if (!res.meta.changes) return json({ error: "not_found" }, 404);
-  return json({ ok: true, tracked: true });
+  // Switching the From account can switch the tracking domain: tell the client which pixel to use now.
+  const pixelUrl = body.sender === undefined ? undefined : `${trackingOrigin(env, url.origin, String(body.sender) || user.email)}/o/${id}.gif`;
+  return json({ ok: true, tracked: true, pixelUrl });
 }
 
 async function listMessages(env: Env, user: User, url: URL): Promise<Response> {
@@ -500,6 +502,8 @@ async function logClick(env: Env, req: Request, id: string, target: string, now:
   if (await isFromSender(env, fp, msg.user_id, now)) return;
   if (msg.state === "draft") await env.DB.prepare("UPDATE messages SET state = 'sent' WHERE id = ?1").bind(id).run();
   let c = classify(fp, now, msg.sent_at, num(env.AUTOMATED_WINDOW_SECONDS, 10) * 1000);
+  // Office apps look a link up themselves before handing it to the browser: the browser's visit is the click.
+  if (/ms-office/i.test(fp.userAgent)) c = { classification: "automated", confidence: "none", reason: "office_link_check" };
   // Apple's mail privacy relay downloads images but never follows links, so a click that
   // looks like it is a scanner: for clicks there is no "uncertain".
   if (c.classification === "uncertain") c = { classification: "automated", confidence: "none", reason: c.reason };
@@ -521,7 +525,8 @@ async function handleClick(req: Request, env: Env, ctx: ExecutionContext, id: st
   const expected = await hmacHex(env.LINK_SIGNING_SECRET, `${id}\n${target}`);
   // Never redirect to an unsigned URL: that would make this an open redirect.
   if (!timingSafeEqual(sig, expected)) return new Response("Invalid link signature", { status: 400 });
-  ctx.waitUntil(logClick(env, req, id, target, now).catch((e) => console.error("click log failed", e)));
+  // Link checkers often ask with HEAD first: answer like GET (so the link never looks broken), log nothing.
+  if (req.method === "GET") ctx.waitUntil(logClick(env, req, id, target, now).catch((e) => console.error("click log failed", e)));
   return new Response(null, { status: 302, headers: { Location: target, ...NO_CACHE, "Referrer-Policy": "no-referrer" } });
 }
 
@@ -625,7 +630,7 @@ export async function handleApi(req: Request, env: Env, ctx: ExecutionContext, u
     if (seg.length === 1 && m === "POST") return registerMessage(req, env, user, url, now);
     if (seg.length === 1 && m === "GET") return listMessages(env, user, url);
     if (seg.length === 2 && a === "batch" && m === "POST") return registerBatch(req, env, user, url, now);
-    if (seg.length === 2 && m === "PATCH") return updateMessage(req, env, user, a);
+    if (seg.length === 2 && m === "PATCH") return updateMessage(req, env, user, a, url);
     if (seg.length === 2 && m === "DELETE") {
       return (await deleteMessage(env, user.id, a)) ? json({ ok: true }) : json({ error: "not_found" }, 404);
     }
@@ -694,7 +699,7 @@ const tracker = {
     }
 
     const click = /^\/l\/([^/]+)$/.exec(path);
-    if (click && req.method === "GET") return handleClick(req, env, ctx, click[1], url, now);
+    if (click && (req.method === "GET" || req.method === "HEAD")) return handleClick(req, env, ctx, click[1], url, now);
 
     if (path === "/health") return json({ ok: true });
 

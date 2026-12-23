@@ -247,12 +247,14 @@ function onMessageFromChangedHandler(event: Office.AddinCommands.Event) {
     }
     const from = await getFromAddress(item);
     mark(`from ${from}`);
-    const [stored] = await Promise.all([
+    const [stored, updated] = await Promise.all([
       from ? getSignature(s, from).catch(() => null) : Promise.resolve(null),
       from && id ? updateMessage(s, id, { sender: from }).catch(() => undefined) : Promise.resolve(undefined),
     ]);
     // A blocked draft gets the new account's signature too, still without a pixel.
-    await setSignature(item, pickSignature(s, from, stored) + (id ? pixelTag(`${apiOrigin(s)}/o/${id}.gif`) : ""));
+    // The tracker says which address this sender's pixel uses (custom tracking domain); an older one doesn't.
+    const pixelUrl = updated?.pixelUrl ?? `${apiOrigin(s)}/o/${id}.gif`;
+    await setSignature(item, pickSignature(s, from, stored) + (id ? pixelTag(pixelUrl) : ""));
     return `signature updated for ${from}`;
   });
 }

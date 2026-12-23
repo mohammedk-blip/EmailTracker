@@ -142,6 +142,14 @@ const pixelIds = (html) => [...html.matchAll(/localhost:8787\/o\/([A-Za-z0-9_-]+
   sig = await page.evaluate(() => window.__sig);
   const mid2 = pixelIds(sig[2] || '')[0];
   check('mobile: tracking resumes when the blocked recipient is removed', !!mid2 && api(`/messages/${mid2}`).recipients[0] === 'ok@buyer.com', JSON.stringify(sig[2] || '').slice(0, 120));
+  // the From account is switched: the tracker may answer with another tracking domain
+  await page.route(`**/messages/${mid2}`, async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), pixelUrl: `https://link.firm.test/o/${mid2}.gif` } });
+  });
+  await runHandler(page, 'onMessageFromChangedHandler');
+  sig = await page.evaluate(() => window.__sig);
+  check('mobile: switching From uses the pixel address the tracker returns', (sig[3] || '').includes(`https://link.firm.test/o/${mid2}.gif`), JSON.stringify(sig[3] || '').slice(0, 200));
   await browser.close();
   process.exit(summary() ? 1 : 0);
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });
