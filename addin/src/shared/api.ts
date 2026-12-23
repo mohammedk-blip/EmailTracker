@@ -191,7 +191,7 @@ export const registerBatch = (
 ) => request<BatchResponse>(s, "/messages/batch", send("POST", body), 15000);
 
 export const updateMessage = (s: TrackerSettings, id: string, body: Partial<RegisterRequest>) =>
-  request<{ ok: true; tracked?: boolean; reason?: string }>(s, `/messages/${encodeURIComponent(id)}`, send("PATCH", body));
+  request<{ ok: true; tracked?: boolean; reason?: string; pixelUrl?: string }>(s, `/messages/${encodeURIComponent(id)}`, send("PATCH", body));
 
 /** Tick an email off the follow-up suggestions (or put it back). */
 export const setFollowUpDone = (s: TrackerSettings, id: string, done: boolean) =>

@@ -258,8 +258,13 @@ The `API_KEY` secret is the owner/admin. Under **Settings → Team** the admin a
 ### Custom tracking domain (optional)
 By default pixel and link URLs use the Worker's `workers.dev` address. To use your own domain:
 
-1. The domain's DNS must be on Cloudflare. Add a custom domain for the Worker, e.g. `t.example.com` (Workers & Pages → outlook-tracker → Settings → Domains & Routes).
+1. Get the address working first, or new emails will carry links that don't open:
+   * **The domain's DNS is on Cloudflare:** add a custom domain for the Worker, e.g. `t.example.com` (Workers & Pages → outlook-tracker → Settings → Domains & Routes).
+   * **The DNS is elsewhere (e.g. GoDaddy):** keep it there and use Cloudflare for SaaS custom hostnames. One spare domain in the Cloudflare account acts as the base; each `link.` subdomain is added as a custom hostname and pointed at it with a CNAME record; a `*/*` route on the base domain sends the traffic to the Worker. Not tried yet for this tracker.
+   * Check that `https://<address>/health` answers `{"ok":true}` for every address before step 2.
 2. Set the `TRACKING_ORIGINS` variable in `backend/wrangler.jsonc` to a JSON map from sender domain to origin, with `*` as the default, e.g. `{"granadafunds.com":"https://t.granadafunds.com","*":"https://t.elgwailykamal.com"}`, and redeploy.
+
+Always include `*`: it covers senders on any other domain. An email with no known sender uses the account's own email address to pick. An address that isn't plain `https://host` is ignored and reported in the Worker's logs.
 
 The API can stay on `workers.dev`; only the URLs inside emails change. Old emails keep working on the old address.
 
